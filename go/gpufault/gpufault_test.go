@@ -18,7 +18,7 @@ import (
 )
 
 func TestQuarantineRefreshDetectsRestoredTimeAndRetainsReadBytes(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "quarantine.json")
+	path := filepath.Join(personfolders.TempDir(t), "quarantine.json")
 	g, err := New(Options{State: path})
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +67,7 @@ func TestQuarantineRefreshDetectsRestoredTimeAndRetainsReadBytes(t *testing.T) {
 // the initial load and constructor completion. A new file written there was
 // never parsed by that initial load and must be read at the next check.
 func TestQuarantineInitializationReadsReplacementWrittenDuringDamageReport(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "quarantine.json")
+	path := filepath.Join(personfolders.TempDir(t), "quarantine.json")
 	g, err := New(Options{State: path})
 	if err != nil {
 		t.Fatal(err)
@@ -528,7 +528,7 @@ func TestAFailedSourceIsBlindUntilItSubscribesAgain(t *testing.T) {
 func TestQuarantineBacksOffHoldsAndPersists(t *testing.T) {
 	now := time.Date(2026, 10, 1, 21, 0, 0, 0, time.UTC)
 	clock := func() time.Time { return now }
-	state := filepath.Join(t.TempDir(), "gpu-quarantine.json")
+	state := filepath.Join(personfolders.TempDir(t), "gpu-quarantine.json")
 	g, err := New(Options{Now: clock, State: state, Probe: func(context.Context) error { return nil }})
 	if err != nil {
 		t.Fatal(err)
@@ -657,7 +657,7 @@ func TestADamagedQuarantineIsMovedAsideAndStartsEmpty(t *testing.T) {
 		"newer":    `{"version": 2, "entries": []}`,
 		"bad key":  `{"version": 1, "entries": [{"key": "x", "fingerprint": {"Model": "m"}}]}`,
 	} {
-		dir := t.TempDir()
+		dir := personfolders.TempDir(t)
 		state := filepath.Join(dir, "gpu-quarantine.json")
 		if err := os.WriteFile(state, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
@@ -685,7 +685,7 @@ func TestADamagedQuarantineIsMovedAsideAndStartsEmpty(t *testing.T) {
 			t.Fatalf("%s: the new quarantine reads %v %v", name, entries, err)
 		}
 
-		other := filepath.Join(t.TempDir(), "gpu-quarantine.json")
+		other := filepath.Join(personfolders.TempDir(t), "gpu-quarantine.json")
 		if err := os.WriteFile(other, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -719,7 +719,7 @@ func TestClearQuarantineReturnsArchiveNameAndPostCommitError(t *testing.T) {
 		}
 		return path
 	}
-	path := seed(t.TempDir())
+	path := seed(personfolders.TempDir(t))
 	removed, moved, err := ClearQuarantine(path, "")
 	if removed != 0 || moved == "" || !errors.Is(err, flushErr) {
 		t.Fatalf("clear must return the outcome of the committed archive: %d %q %v", removed, moved, err)
@@ -731,7 +731,7 @@ func TestClearQuarantineReturnsArchiveNameAndPostCommitError(t *testing.T) {
 		t.Fatal("original name remained after the commit", err)
 	}
 	var reports []error
-	guard, err := New(Options{State: seed(t.TempDir()), OnError: func(err error) { reports = append(reports, err) }})
+	guard, err := New(Options{State: seed(personfolders.TempDir(t)), OnError: func(err error) { reports = append(reports, err) }})
 	if err != nil || guard.Damaged() == "" || len(guard.Quarantined()) != 0 || len(reports) != 1 || !errors.Is(reports[0], flushErr) {
 		t.Fatalf("serving should keep the archive, report the error and start empty: %v, %v", err, reports)
 	}

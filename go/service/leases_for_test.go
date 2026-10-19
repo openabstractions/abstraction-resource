@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstraction-resource/go/internal/personfolders"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -22,8 +23,8 @@ func TestAcquireForKeepsAppsSeparateThroughRevocationAndFinalRelease(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := rights.Subject{Account: account, Program: filepath.Join(t.TempDir(), "app-a.exe")}
-	b := rights.Subject{Account: account, Program: filepath.Join(t.TempDir(), "app-b.exe")}
+	a := rights.Subject{Account: account, Program: filepath.Join(personfolders.TempDir(t), "app-a.exe")}
+	b := rights.Subject{Account: account, Program: filepath.Join(personfolders.TempDir(t), "app-b.exe")}
 	permit := map[string]bool{a.Program: true, b.Program: true}
 	var policyMu sync.RWMutex
 	system := &platformWake{}
@@ -116,7 +117,7 @@ func TestAcquireForRefusesOrdinaryCallerCrossAccountAndUngrantableSubject(t *tes
 				enforcer = func(context.Context, *identity.Peer, string, string) bool { return true }
 			}
 			c := serve(t, book.table, permitGate, book, enforcer)
-			subject := rights.Subject{Account: tc.account, Program: filepath.Join(t.TempDir(), "app.exe")}
+			subject := rights.Subject{Account: tc.account, Program: filepath.Join(personfolders.TempDir(t), "app.exe")}
 			r, err := c.AcquireForContext(context.Background(), subject, ResourceAwake, 0, 0)
 			if err != nil || r.Outcome != wire.AcquireOutcomeNotPermitted || r.Lease != nil || len(r.Asked) != 0 {
 				t.Fatalf("expected a typed refusal with no lease or yield, got %+v and %v", r, err)
