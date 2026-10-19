@@ -394,22 +394,30 @@ func TestResetStopsEnginesFailsAndQuarantinesTheRequestAndReloadsAfterProbe(t *t
 	}
 }
 
-// RES-G5: a standby entry refuses a new load before any lease; the exit
-// admits it again.
-func TestStandbyEntryBlocksANewLoad(t *testing.T) {
-	r := newRig(t, Options{})
-	r.source.events <- Event{Kind: StandbyEnter, Source: "Kernel-Power 506"}
-	waitFor(t, func() bool { return wordOf(r.guard.AdmitLoad(context.Background())) == WordStandby })
-	if _, err := r.load("fastwan"); wordOf(err) != WordStandby {
-		t.Fatalf("a load in standby read %v", err)
+// RES-G5, RES-G6: a Kernel-Power 506 with the display off admits a load,
+// and a 507 that says the platform suspended while GPU work held the wake
+// lease writes one "gpu wake not held".
+func TestStandbyAdmitsALoadAndASuspensionUnderTheWakeLeaseIsRecorded(t *testing.T) {
+	var notHeld []WakeNotHeld
+	r := newRig(t, Options{OnWakeNotHeld: func(w WakeNotHeld) { notHeld = append(notHeld, w) }})
+	entered := time.Date(2026, 12, 16, 8, 0, 0, 0, time.UTC)
+	r.guard.Report(Event{Kind: StandbyEnter, At: entered, Source: "Kernel-Power 506"})
+	if err := r.guard.AdmitLoad(context.Background()); err != nil {
+		t.Fatalf("a load in a standby session read %v", err)
 	}
-	if n := r.leases.liveOn("card:0"); n != 0 {
-		t.Fatalf("a refused load holds %d leases", n)
-	}
-	r.source.events <- Event{Kind: StandbyExit, Source: "Kernel-Power 507"}
-	waitFor(t, func() bool { return r.guard.AdmitLoad(context.Background()) == nil })
 	if _, err := r.load("fastwan"); err != nil {
-		t.Fatalf("a load after standby read %v", err)
+		t.Fatalf("a load in a standby session read %v", err)
+	}
+	end := r.guard.Busy("chat qwen")
+	r.guard.Report(Event{Kind: StandbyExit, Source: "Kernel-Power 507", SleepEntered: true})
+	end()
+	if len(notHeld) != 1 || notHeld[0].Work != "chat qwen" || !notHeld[0].StandbyAt.Equal(entered) {
+		t.Fatalf("gpu wake not held records: %+v", notHeld)
+	}
+	r.guard.Report(Event{Kind: StandbyEnter, Source: "Kernel-Power 506"})
+	r.guard.Report(Event{Kind: StandbyExit, Source: "Kernel-Power 507", SleepEntered: true})
+	if len(notHeld) != 1 {
+		t.Fatalf("a session with no GPU work was recorded: %+v", notHeld)
 	}
 }
 
@@ -591,41 +599,6 @@ func TestBusyHoldsOneWakeLeaseThroughOverlappingWork(t *testing.T) {
 	leases.mu.Unlock()
 	if renewed == 0 {
 		t.Fatal("the wake lease was never renewed")
-	}
-}
-
-// RES-G5: standby that begins while work holds the wake lease is reported
-// once, and the running work keeps its wake lease until it ends.
-func TestStandbyUnderTheWakeLeaseIsReportedOnce(t *testing.T) {
-	var reports []error
-	released := 0
-	g, err := New(Options{
-		Wake:    func(string) (func(), error) { return func() { released++ }, nil },
-		OnError: func(err error) { reports = append(reports, err) },
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	end := g.Busy("image flux")
-	g.Report(Event{Kind: StandbyEnter, Source: "Kernel-Power 506"})
-	g.Report(Event{Kind: StandbyEnter, Source: "Kernel-Power 506"})
-	if len(reports) != 1 || !strings.Contains(reports[0].Error(), "image flux") {
-		t.Fatalf("reports %v", reports)
-	}
-	if released != 0 {
-		t.Fatal("standby released the running work's wake lease")
-	}
-	end()
-	if released != 1 {
-		t.Fatalf("the wake lease was released %d times", released)
-	}
-	g.Report(Event{Kind: StandbyExit, Source: "Kernel-Power 507"})
-	if err := g.AdmitLoad(context.Background()); err != nil {
-		t.Fatalf("after standby ended: %v", err)
-	}
-	g.Report(Event{Kind: StandbyEnter, Source: "Kernel-Power 506"})
-	if len(reports) != 1 {
-		t.Fatalf("standby with no work running was reported: %v", reports)
 	}
 }
 

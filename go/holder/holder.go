@@ -153,8 +153,8 @@ type Options struct {
 	// Acquire, and again after the grant and before Start; a refusal ends
 	// Ensure with Admit's own error, and a grant already made goes back
 	// unused. A resident component is not asked again. GPU fault
-	// handling refuses a load while the adapter is resetting or the machine
-	// is in Modern Standby (CONTRACT.md RES-G4, RES-G5).
+	// handling refuses a load while the adapter is resetting (CONTRACT.md
+	// RES-G4).
 	Admit func(ctx context.Context, name string) error
 	// YieldWait bounds how long a yield waits for a component's active
 	// requests to end before it answers refused; zero is half of Wait, so
@@ -1082,9 +1082,8 @@ func (h *Holder) loadLocked(ctx context.Context, name string, s *slot, prepare f
 		h.releaseUnused(lease)
 		return "", &Failure{Stage: StageCancel, Err: ctx.Err()}
 	}
-	// The lease wait can be long; a reset or a standby entry that began
-	// during it refuses the start, and the grant goes back unused
-	// (RES-G4, RES-G5).
+	// The lease wait can be long; a reset that began during it refuses the
+	// start, and the grant goes back unused (RES-G4).
 	if h.opts.Admit != nil {
 		if err := h.opts.Admit(ctx, name); err != nil {
 			h.releaseUnused(lease)

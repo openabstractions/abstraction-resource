@@ -74,16 +74,30 @@ is foreign memory: a program holding the resource under no lease, which the
 service measures and never asks to yield (RES-L3).
 
 **[RES-T2] Instruments.** The instruments MUST be the service's own: the
-service alone measures. On Windows the instrument MUST read `\GPU Process
-Memory(*)\Total Committed` per process, and MUST read `card:0`'s capacity
-from DXGI's adapter description: the largest hardware adapter's
+service alone measures. On Windows the instrument MUST read one
+`\GPU Process Memory(*)` counter per process, chosen by `card:0`'s kind
+below, and MUST read `card:0`'s capacity from DXGI's adapter description.
+`card:0` is the hardware adapter whose
 `DedicatedVideoMemory`, `DedicatedSystemMemory` and `SharedSystemMemory`
-together, the memory the operating system lets that adapter map. `card:0`'s
+together, the memory the operating system lets it map, are largest. The
+adapter is discrete when it has dedicated memory and
+`IDXGIAdapter3::QueryVideoMemoryInfo` states a non-local segment group with
+a budget; an integrated adapter has one segment group, local, and that group
+is system memory. A discrete `card:0`'s capacity MUST be its dedicated
+memory, `DedicatedVideoMemory` and `DedicatedSystemMemory`, and its usage
+MUST be `\GPU Process Memory(*)\Dedicated Usage` per process. Its shared
+system memory stays in the adapter's record, outside capacity (Not built).
+An integrated `card:0`'s capacity MUST be the three figures together, and
+its usage MUST be `\GPU Process Memory(*)\Total Committed` per process. An
+adapter whose segment groups do not answer is read as integrated, with a
+log line, and keeps that kind until the service restarts. `card:0`'s
 usage MUST come from the counter rows of that adapter's LUID alone, summed
 per process, so usage and capacity describe one adapter. When DXGI names no
-adapter, the instrument reads every adapter's rows and no capacity. On the owner's Radeon 8060S (128 GiB
-installed, 123.6 GiB visible to Windows) that is 3.83 GiB dedicated plus
-98.92 GiB shared, 102.7 GiB. On Linux the instrument MUST read `/proc/<pid>/fdinfo`: each
+adapter, the instrument reads every adapter's rows and no capacity. The
+owner's integrated Radeon 8060S (128 GiB installed, 123.6 GiB visible to
+Windows) states 3.83 GiB dedicated plus 98.92 GiB shared, 102.7 GiB, with a
+non-local budget of zero. A 24 GiB discrete card in a 64 GiB machine reads
+24 GiB. On Linux the instrument MUST read `/proc/<pid>/fdinfo`: each
 process's `drm-resident-<region>` MUST be summed after its fds are
 deduplicated by `drm-client-id`, one row per `drm-pdev`, numbered `card:<n>`
 in `drm-pdev` order; a second region carried in `detail` is a second figure
@@ -128,7 +142,7 @@ inside the connection deadline RES-L2 states (commit `15f1dc98`).
 
 **[RES-T4] Own rows always readable.** `table.read` on resource `account`
 MUST gate reading other programs' rows; a program MUST always see its own. A
-caller the decision refuses MUST receive the rows of its own program, never
+caller the check refuses MUST receive the rows of its own program, never
 a refusal, because an application may always see what it holds. A verified
 row the book credits to one of the caller's own leases, such as its bound
 child's (RES-T1), is the caller's own row.
@@ -136,7 +150,7 @@ child's (RES-T1), is the caller's own row.
 `capacity`, `held`, `observed` and `instrument` describe the machine and
 name no program, so every caller MUST read them unchanged.
 
-A decision that cannot be obtained MUST be refused with `policy_unavailable`,
+A check that cannot be obtained MUST be refused with `policy_unavailable`,
 neither a permit nor a narrowing.
 
 **[RES-T5] Never summed.** A reader MUST NOT sum two resources, and MUST NOT
@@ -159,13 +173,13 @@ The facade test that resolves a second runtime's table is under
 
 **[RES-L1] Admission.** `Acquire` MUST decide `abstraction.resource/hold` on
 the resource for the bound caller before reading the table. A program with
-no rule MUST read `not_permitted`; a decision point that cannot answer MUST
+no rule MUST read `not_permitted`; a check point that cannot answer MUST
 read `unavailable`, never a permit.
 
-If a lease check begins after the decision starts, the acquire MUST decide
-again for that same bound caller before using the result. A delegated acquire
-repeats the decision for its original owner. After waiting on a removal, the
-acquire MUST decide and measure again. Each repeated decision asks nobody.
+If a lease check begins after the rights check starts, the acquire MUST decide
+again for that same bound caller before using the outcome. A delegated acquire
+repeats the check for its original owner. After waiting on a removal, the
+acquire MUST decide and measure again. Each repeated check asks nobody.
 
 The additive `AcquireFor(subject, resource, amount, wait_ms)` uses the same
 admission rule for an authenticated job owner asserted by an explicitly
@@ -200,10 +214,10 @@ a yield request whose freed bytes a concurrent grant already spent MUST ask
 again while its deadline allows, and MUST read `holders_refused` once
 nothing more can be freed.
 
-The service MUST measure outside the Book lock, then verify the decision's
+The service MUST measure outside the Book lock, then verify the check's
 check number, the measurement's lease and group bindings, and the absence of
 a removal reservation while counting current leases and granting under one
-lock. A displaced decision or measurement MUST be refreshed before the
+lock. A displaced check or measurement MUST be refreshed before the
 acquire uses it, including before sending a yield request. The acquire keeps
 its waiting position, deadline and yield answers.
 
@@ -326,17 +340,20 @@ the service runs per user. The service MUST NOT read the WDDM per-process
 video memory budget (`QueryVideoMemoryInfo`) as capacity: that budget is
 the operating system's figure for one process, it moves under pressure, and
 the service holds no adapter. The adapter description DXGI states is
-the operating system's fixed figure for the adapter and is read instead.
-Every instrument in this release declares
-each `card:<n>` carved from `memory`. On macOS with a Metal device,
+the operating system's fixed figure for the adapter and is read instead;
+the segment groups only decide whether the adapter is discrete.
+The Windows instrument declares a discrete `card:0` its own pool, from its
+first successful read on. Every other `card:<n>`, and every card of the
+other instruments, is declared carved from `memory`. On macOS with a Metal device,
 `card:0`'s capacity MUST be the device's recommended working-set size
 (`MTLDevice.recommendedMaxWorkingSetSize`), the system's own figure for the
 memory Metal keeps resident: the first device that is neither low-power nor
 removable, which is the discrete card on an Intel Mac. That instrument is
 `metal-working-set` and measures no holds (RES-T2). The Windows instrument
 reports the adapter's DXGI figure. The Linux instrument and `none` report
-no adapter capacity, so a card there reads memory less the reserve. On
-every platform card and memory leases count against each other.
+no adapter capacity, so a card there reads memory less the reserve. Card
+and memory leases count against each other wherever the card is carved from
+memory.
 The instrument named `fixed` reports the capacities its owner sets; tests
 and the conformance driver measure through it, and a running service never
 does.
@@ -443,7 +460,7 @@ own changes to be attempted. A normal stop joins the writer before giving
 up the Book.
 
 While a Host serves, `Release` and a refused `Renew` finish without
-waiting for their ending records. The reply reports the decision or
+waiting for their ending records. The reply reports the check or
 lease change in memory. The Host joins its records before giving up the Book.
 
 An unrecorded change can be lost when a save fails or the process crashes.
@@ -506,7 +523,7 @@ reordered by `since`, the shape Kubernetes names `PriorityClass` with
 yield whenever a request does not fit what is free. `AcquireFree` is the
 same acquire for a request that may take nothing from another holder:
 speculative work such as inference's `preload@1` (inference INF-PL2), which
-holds the lowest standing by the coordinator's decision of 2026-10-03 under
+holds the lowest standing by the coordinator's ruling of 2026-10-03 under
 the open arbitration question of VISION 2026-09-06. It MUST decide
 `abstraction.resource/hold` as RES-L1 does and read `insufficient` as
 RES-L2 does. Then it MUST decide in one step under the book's lock, the
@@ -545,21 +562,21 @@ decided as for any holder, refused while the component is active.
 
 **[RES-L7] A lease lives only while its rule does.** RES-L1 decides
 `abstraction.resource/hold` at `Acquire`. Each check advances the Book's
-private check number with the lease snapshot, before any Standing decision.
-A grant whose decision began before that snapshot MUST decide again.
+private check number with the lease snapshot, before any Standing check.
+A grant whose check began before that snapshot MUST decide again.
 The service MUST decide it
 again, asking nobody, for the subject a lease names and on the lease's own
 resource, a card and `awake` alike (abstraction-rights RIGHTS-R23):
 
-- before each `Renew`: a refusal ends the lease at once. A decision that
+- before each `Renew`: a refusal ends the lease at once. A check that
   cannot be obtained leaves the lease standing, `applied` with its
   `renew_by` unmoved, so one transient outage costs the holder nothing; the
-  lease ends at that `renew_by` only when every decision within one
+  lease ends at that `renew_by` only when every check within one
   lifetime (RES-L4) fails;
 - on each committed rights change, before the edit returns, and at each
   rule's expiry (`DecisionPolicy.OnChange`): each lease its rule refuses
-  ends, with `revoked` as the record's answer, and a decision that cannot be
-  obtained ends nothing there (`Book.Recheck`). After its decisions, a
+  ends, with `revoked` as the record's answer, and a check that cannot be
+  obtained ends nothing there (`Book.Recheck`). After its checks, a
   checked edit waits outside the Book lock until no unneeded platform wake
   request remains on or running. This wait continues after the check's
   deadline. The Host's startup and expiry checks do not wait for the
@@ -567,7 +584,7 @@ resource, a card and `awake` alike (abstraction-rights RIGHTS-R23):
 
 The serving Host starts a check without delaying other calls. A permitted
 check or renewal can enable wake for the same unexpired restored lease.
-An unavailable decision preserves its deadline and leaves the restored wake
+An unavailable check preserves its deadline and leaves the restored wake
 inactive. Without a Standing policy, restored leases keep wake inactive.
 
 A permit can renew or activate a restored lease only for the current Host
@@ -575,14 +592,14 @@ while it admits starts. A Book that has never had a Host can renew a lease
 as usual. A refusal still ends the same lease while the Host stops or after it
 finishes. A refusal begun with one Host and returned while another serves
 the Book is dropped. A check begun with no Host can still end the same
-lease. A checked pass reports an unavailable or cancelled decision when it
+lease. A checked pass reports an unavailable or cancelled check when it
 drops a refusal. A dropped renewal leaves the caller's live lease `applied`
 with its old `renew_by`.
 
-The additive Go `Book.RecheckChecked` reports unavailable decisions to checked
+The additive Go `Book.RecheckChecked` reports unavailable checks to checked
 rights-change composition while preserving their leases. The published void
 `Recheck` and its periodic outage behavior remain compatible. Cancellation
-and per-pass deadline expiry are not refusal decisions.
+and per-pass deadline expiry are not refusal checks.
 
 A connection-owned hold is ended by the service that owns its connection.
 The provider kit's holder reads a refused renewal as an ended lease and unloads
@@ -607,7 +624,7 @@ request goes out. It stays while any `Acquire` of that asker on that pool
 waits and is removed when the last one returns, so a release clears it
 with the grant that follows, with no timer. It asks nobody a question and
 sends no notification. `Book.Waiting` retains that in-process aggregate.
-`AcquireRequest` binds a caller-chosen request key to the caller's subject
+`AcquireRequest` binds a caller-chosen idempotency key to the caller's subject
 for one acquire, under the same rights and admission checks as `Acquire`.
 While that acquire waits on another app's card yield, `ObservePending`
 reads its own word and revision. With no named wait, the word is empty.
@@ -621,7 +638,7 @@ the caller's bounded wait, using only the book's change events. An
 observation with a nonzero revision of a key that has not begun waits until
 the caller's own `AcquireRequest` under that key begins, so a client may
 start following a request before sending it. Clients can
-fall back to `Acquire` on an older runtime's `unknown_method` reply.
+fall back to `Acquire` on an earlier runtime's `unknown_method` reply.
 
 **[RES-L9] A load leases what it uses, at the largest size that fits.**
 An engine whose memory depends on a size it chooses (a chat engine's
@@ -705,7 +722,7 @@ are these, each named below without its `.private` suffix:
 
 The record's time is the event's time. An empty attribute is absent.
 `amount` and `took_ms` are always present, and a reader ignores attributes
-it does not use. Held by: `go/service/records_test.go` and monitor
+it does not use. Held by: `go/service/records_test.go` and Panel
 `TestAnotherAppReadsNoProgramFromTheMemoryRecords`.
 
 A Host joins the records of its stopped borrower requests before giving
@@ -733,7 +750,7 @@ record with `RemoveBorrower`, and asks every borrower to yield with
 `YieldBorrowers`. The caller of all three MUST hold `holding`, an acquired
 lease of its own, and MUST hold `abstraction.resource/lend` on that lease's
 resource, decided for the bound caller after ownership is read; otherwise
-`not_permitted`, and `unavailable` when the decision point cannot answer.
+`not_permitted`, and `unavailable` when the check point cannot answer.
 `borrower_lease` MUST be a live lease (`unknown_lease`) of a program of the
 caller's account (`not_permitted` across accounts) on a resource of the
 holding's pool (`other_pool`, RES-L2's pools). `AddBorrower` names that
@@ -751,7 +768,7 @@ again, and removing a lease that is no member, read `applied`. `borrowers`
 is the group's count after the change; for `YieldBorrowers` it is the
 number of borrowers asked, and it is 0 for `not_permitted` and
 `unavailable`. A group call with no call place reads `unavailable`
-before the lend decision or a change. A member leaves when its lease ends,
+before the lend check or a change. A member leaves when its lease ends,
 by release, expiry, a confirmed yield or a revocation. The group ends
 with its holding. Groups survive a restart with their leases.
 
@@ -826,7 +843,7 @@ owns the platform request; the lease is connection-owned under RES-L4.
 
 The rule is `abstraction.resource/hold` on `awake`. The word `awake` that
 the rights service has always taken is an alias for that rule, read by the
-same decision, so the registrations a person already granted and the
+same check, so the registrations a person already granted and the
 readers of them keep working. A wake lease taken through `Acquire` instead
 is an ordinary lease and lives by `renew_by`; a holder that wants the
 connection's lifetime takes it through the service that owns its
@@ -838,41 +855,34 @@ holder (revoked, blocked or expired), the service MUST end every wake lease
 that holder acquired, and the platform request with the last one. The
 holder's next acquire is decided, and asked, as a first one is.
 
-System and display requests each have one platform operation at a time.
+The system request has one platform operation at a time.
 The Book schedules them outside its lock. An ordinary grant or release
 while a Host serves does not wait for the platform. A checked connection
 hold waits for an active system request, or for its own attempt to turn it
 on. A failed attempt or Host stop ends that hold and returns an error.
 A checked revoke waits for unneeded requests to finish releasing (RES-L7).
 
-An acquired wake lease keeps the machine awake while its holder holds a
-card. While any lease of `awake` granted through `Acquire` lives whose
-holder also holds a lease on a `card:<n>`, the service MUST hold one
-platform wake request (Windows `PowerSetRequest` with
-`PowerRequestSystemRequired` and `PowerRequestDisplayRequired`; macOS
-`caffeinate -di`), and MUST release it once no such pair lives: the last
-wake lease released or expired, or the last card lease of its holder. A
-wake lease with no card lease beside it takes a system-required request
-(VISION 2026-10-02 (1)), released with the last such lease.
+An acquired wake lease keeps the machine out of sleep. While any lease of
+`awake` lives, the service MUST hold one system-required platform request
+(Windows `PowerSetRequest` with `PowerRequestSystemRequired`; macOS
+`caffeinate -i`; Linux `systemd-inhibit --what=idle:sleep`), and MUST
+release it once the last wake lease is released or expires. The request
+keeps the platform out of sleep and lets the display turn off: the display,
+its screen saver and its lock follow the person's settings. GPU work holds
+this same request (RES-G5). A display level is an application's own lease
+(VISION 2026-10-02 (1)), outside GPU work.
 
-Restored wake and card leases each need fresh permission before they count
-toward that request. A permitted wake lease uses the system request while
-its paired card lease awaits permission. After `Close` returns, the Host
+A restored wake lease needs fresh permission before it counts toward that
+request. After `Close` returns, the Host
 admits no new platform wake callback. An admitted callback can reach the
 operating system after `Close`. `Serve` waits for it without a time limit
-and releases both requests. Releases, expiries and refusals that the Book
+and releases the request. Releases, expiries and refusals that the Book
 processes during the wait still take effect. Saved leases retain their
 deadlines and a new Host checks them again. A connection hold arriving while
 the Host stops returns an error.
-The display is required because, on a Modern Standby machine, the display
-turning off is the standby entry, and the GPU is refused in standby
-(RES-G4); [HISTORY.md](HISTORY.md#2026-10-02-the-wake-lease-keeps-the-display-on-and-a-declared-card-gets-it)
-holds the measurements. The display request also holds off the screen saver
-and the lock, which is why it lives only beside a card lease. No system
-setting changes. Other holds, a download's, require the system alone. The
-composition supplies the card/display request (`BookOptions.KeepAwake`)
-and the non-card system request (`BookOptions.KeepSystemAwake`); a book
-without the respective hook records the lease and keeps nothing awake. A provider running
+No system setting changes. The composition supplies the request
+(`BookOptions.KeepSystemAwake`); a book without it records the lease and
+keeps nothing awake. A provider running
 GPU work takes its wake lease this way (RES-G5) and never calls the
 platform itself.
 
@@ -914,7 +924,9 @@ GUID and the kernel as its writer: `Microsoft-Windows-WerKernel/Operational`
 1001 for a `WATCHDOG` or `*_WATCHDOG` component, from UserID `S-1-5-18` and
 process 4. Modern Standby entry and exit are
 `Microsoft-Windows-Kernel-Power` 506 and 507 in the System log, from
-`S-1-5-18` with Kernel-Power's GUID. The Application log, which interactive
+`S-1-5-18` with Kernel-Power's GUID. The reader keeps the 507's
+`SleepEntered`, `DripsResidencyInUs`, `SleepDurationInUs` and `Reason`. The
+506 and 507 feed reports only (RES-G6); no power state refuses work. The Application log, which interactive
 users and AppContainers may write (`wevtutil gl Application`: IU 0x3,
 S-1-15-2-1 0x2), and the System log's `Display` 4101, which names no
 provider GUID, only corroborate: their `LiveKernelEvent` 141 or 117 and
@@ -969,20 +981,16 @@ probe finds the adapter again (`instrument.GraphicsAdapters`: the GPU adapter
 counters list it). The engine's own readiness on that load is the probe's
 second half. A load refused meanwhile reads `gpu:resetting`. A load is asked
 twice, before its lease and again after the grant and before its engine
-starts, so a reset or a standby entry that began during the lease wait
-refuses the start and the grant goes back unused.
+starts, so a reset that began during the lease wait refuses the start and
+the grant goes back unused.
 
-**[RES-G5] Prevent.** While the machine is in or entering Modern Standby
-no new GPU load or GPU job MUST start; a load reads `gpu:standby`, and a
-queued job waits. A Kernel-Power 506 begins standby for admission until its
-507, whether or not the machine sleeps, while the console display is off; a GPU
-job asks again before its first dispatch. A display that is on or dimmed
-(`GUID_CONSOLE_DISPLAY_STATE`, read through a power setting notification) is
-an awake machine, and a 506 with no 507 after it then admits the work with one
-log line: standby begins only after the display turns off. Each admission reads
-the display state again, and the same 506 refuses once the display is off. A display state that
-cannot be read admits the work with one log line. The refusal's sentence is
-"The computer is going to sleep; try again when it's awake." While a GPU job runs the provider MUST hold the wake
+**[RES-G5] Prevent.** GPU work runs in every power state the platform
+runs OA in, the display off included. No load or job is refused or held for
+a power state. A Modern Standby session with the display off and the
+platform active is an awake machine. When the platform suspends, it stops
+OA's processes together with the work; work suspended mid-dispatch resumes
+with the machine, or ends in a device-lost or a reset that RES-G1..G4
+recover. While a GPU job runs the provider MUST hold the wake
 lease (RES-A1), one for all its concurrent jobs. Each engine kind carries a
 dispatch row as data (`gpufault.DispatchFor`, which hands out copies): the
 environment it runs with,
@@ -997,9 +1005,13 @@ evidence to it.
 
 **[RES-G6] Report.** Each fault MUST be one log record through OA logging
 (`gpu fault`: time, source record, engines stopped, engines whose lease
-stayed, fingerprints quarantined) and carry one Panel line of one sentence
-naming the engines stopped and whether the running request is paused. A
-fault with no engine and no request has no Panel line.
+stayed, fingerprints quarantined, the 506 time of the standby session open
+at the fault, and that session's 507 sleep fields once they arrive) and
+carry one Panel line of one sentence naming the engines stopped and whether
+the running request is paused. A fault with no engine and no request has no
+Panel line. One `gpu wake not held` log record is written when a 507 with
+`SleepEntered=true` or DRIPS residency above zero closes a standby session
+in which GPU work held the wake lease.
 
 **[RES-G7] The TDR delay is the owner's.** The Windows TDR settings
 (`TdrDelay`, `TdrDdiDelay`, `TdrLevel` under
@@ -1018,7 +1030,6 @@ RES-G5 and recovers through RES-G2..G4, whatever the delay.
 | `gpu:reset` | the failed request | Its engine was lost in a driver reset (RES-G3) |
 | `engine:gpu-reset` | the stopped engine | Why the holder stopped it (RES-G2) |
 | `gpu:resetting` | a refused load | The driver reset moments ago or the adapter is not listed again (RES-G4) |
-| `gpu:standby` | a refused load | The machine is in Modern Standby with its display off (RES-G5) |
 | `gpu:quarantined` | a refused request | An identical request reset the driver (RES-G3) |
 | `gpu:known-bad` | a refused request | Its shape reaches a value recorded as hanging the GPU (RES-G5) |
 
@@ -1027,7 +1038,7 @@ RES-G5 and recovers through RES-G2..G4, whatever the delay.
 | service | call | outcomes |
 |---|---|---|
 | `table@1` | `Resources` | `ok` with the machine's resource names, `unavailable` if no reading place is available |
-| `table@1` | `Holders` | `ok` with the resource's rows, `capacity`, `held`, `observed`, `instrument`; `invalid` for an empty name, `unavailable` if no reading place is available or the policy decision cannot answer |
+| `table@1` | `Holders` | `ok` with the resource's rows, `capacity`, `held`, `observed`, `instrument`; `invalid` for an empty name, `unavailable` if no reading place is available or the policy check cannot answer |
 | `leases@1` | `Acquire` | `acquired`, `insufficient`, `holders_refused`, `not_permitted`, `unavailable`, `invalid`; `forbidden` is reserved for peer refusal and does not replace a hold-rights `not_permitted` |
 | `leases@1` | `Renew`/`Release`/`Label` | `ok` with `applied` true or false and the lease if one still stands, `unavailable` for `Label` if no record place is available |
 | `leases@1` | `Observe` | `ok` with a page of `YieldRequest`s, `invalid` for a wait or cursor outside its bound, `unavailable` when no wait place is available and the immediate read is empty |
@@ -1048,7 +1059,7 @@ reason after `": "`) or `unanswered`.
 
 The record places also cover `Acquire`, `AcquireFor` and `AcquireFree`.
 When no place is available, the call returns `unavailable` before any
-Rights decision or change, with no asked holders. The same outcome for
+Rights check or change, with no asked holders. The same outcome for
 another reason keeps its own meaning.
 
 ## Bounds
@@ -1080,12 +1091,6 @@ minutes, doubles per strike up to 24 hours, and holds after three strikes.
 
 ## Divergences
 
-The card-paired display request in RES-A1 temporarily preserves the existing
-GPU path. VISION 2026-10-02 rejects display requests tied to a card lease by
-convention. W1-05 (Train B) replaces this convention with the separately
-governed `awake:display` level and attribution to the requesting application.
-This repair adds no public level or wire version.
-
 The composed deprecated rights host (kept) injects the resource book through its wake
 factory. Published `rights.Start` and `rights.Serve` calls without that factory
 retain their standalone compatibility fallback. Their connection protocol and
@@ -1099,6 +1104,11 @@ the local Job compatibility APIs remain pending the existing D30 disposition.
   second, more exact instrument is where that confirmation would come from.
 
 ## Not built
+
+A discrete card's shared system memory is read into the adapter's record
+and carried by no wire field; per-adapter figures reach the wire with
+GPU-PER-ADAPTER. The Linux instrument declares every card carved from
+`memory`, a discrete card included (GPU-MEMORY-DEDICATED).
 
 A model catalogue is not
 this service's job: which models exist and which server serves them is

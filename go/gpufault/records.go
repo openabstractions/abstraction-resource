@@ -123,6 +123,10 @@ func FromXML(rendered []byte) (Event, bool) {
 		if us, err := strconv.ParseInt(data["SleepDurationInUs"], 10, 64); err == nil && us > 0 {
 			ev.SleepDuration = time.Duration(us) * time.Microsecond
 		}
+		if us, err := strconv.ParseInt(data["DripsResidencyInUs"], 10, 64); err == nil && us > 0 {
+			ev.Drips = time.Duration(us) * time.Microsecond
+		}
+		ev.SleepEntered = strings.EqualFold(data["SleepEntered"], "true") || data["SleepEntered"] == "1"
 		return ev, true
 	case provider == providerGeneral && id == 12 && e.kernelWrote(channelSystem, guidGeneral, kernelPID):
 		return Event{Kind: bootRecord, At: at, Source: "Kernel-General 12"}, true

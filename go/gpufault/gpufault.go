@@ -1,9 +1,9 @@
 // Package gpufault is a provider's GPU fault handling: it reads the
 // platform's driver-reset and standby records, stops every resident engine of
 // the holders attached to its Guard when the driver resets, quarantines the request that
-// was running, refuses new loads until the adapter is back and while the
-// machine is in Modern Standby, and keeps the machine awake through the wake
-// lease while GPU work runs (CONTRACT.md RES-G1..RES-G7).
+// was running, refuses new loads until the adapter is back, and keeps the
+// machine out of sleep through the wake lease while GPU work runs. GPU work
+// runs in any power state the platform runs it in (CONTRACT.md RES-G1..RES-G7).
 //
 // The resource kit owns it because the holder owns the engines' leases: a
 // reset is a lease event first. Each provider composes one Guard, attaches
@@ -65,9 +65,17 @@ type Event struct {
 	// (research/live-runs/2026-10-19-caffeinate-power.md).
 	// SleepDuration is the time asleep within standby (507
 	// SleepDurationInUs); it is zero when standby ended before sleep began.
+	// SleepEntered is the 507's SleepEntered, and Drips its
+	// DripsResidencyInUs: the platform suspended within the session.
 	Reason        string
 	SleepDuration time.Duration
+	SleepEntered  bool
+	Drips         time.Duration
 }
+
+// Suspended reports whether a standby exit record says the platform
+// suspended within its session.
+func (ev Event) Suspended() bool { return ev.SleepEntered || ev.Drips > 0 }
 
 // Records delivers platform records until ctx ends, first Watching once its
 // subscription stands. An error is a source that cannot read the platform's
@@ -78,13 +86,12 @@ type Records interface {
 }
 
 // The words a GPU fault carries. WordReset fails the request that was
-// running; WordEngineReset is why its engine was stopped; the other three
-// refuse a load or a request (RES-G2..RES-G5).
+// running; WordEngineReset is why its engine was stopped; the other two
+// refuse a load or a request (RES-G2..RES-G4).
 const (
 	WordReset       = "gpu:reset"
 	WordEngineReset = "engine:gpu-reset"
 	WordResetting   = "gpu:resetting"
-	WordStandby     = "gpu:standby"
 	WordQuarantined = "gpu:quarantined"
 )
 
@@ -142,7 +149,11 @@ type Fault struct {
 	// Corroborated are the records that agreed with the reset and cannot
 	// trigger one (ResetCorroboration).
 	Corroborated []string
-	Line         string
+	// StandbyAt is the 506 of the standby session open at the fault, or
+	// zero. Standby is that session's 507 once it arrived.
+	StandbyAt time.Time
+	Standby   *Event
+	Line      string
 }
 
 // LogValue is the fault's one log record: a group of string attributes, so the
@@ -159,8 +170,45 @@ func (f Fault) LogValue() slog.Value {
 		slog.String("unreleased", strings.Join(f.Unreleased, ",")),
 		slog.String("quarantined", strings.Join(keys, ",")),
 		slog.String("corroborated", strings.Join(f.Corroborated, ",")),
+		slog.String("standby_at", timeAttr(f.StandbyAt)),
+		slog.String("standby_exit", standbyExitAttr(f.Standby)),
 		slog.String("line", f.Line),
 	)
+}
+
+func timeAttr(at time.Time) string {
+	if at.IsZero() {
+		return ""
+	}
+	return at.UTC().Format(time.RFC3339Nano)
+}
+
+// standbyExitAttr is a 507's sleep fields as one flat string.
+func standbyExitAttr(ev *Event) string {
+	if ev == nil {
+		return ""
+	}
+	return fmt.Sprintf("at=%s sleep_entered=%t drips=%s reason=%s", timeAttr(ev.At), ev.SleepEntered, ev.Drips, ev.Reason)
+}
+
+// WakeNotHeld is a standby session in which a GPU wake lease was held and
+// the platform suspended anyway (RES-G6).
+type WakeNotHeld struct {
+	// Work names the GPU work that held the lease.
+	Work      string
+	StandbyAt time.Time
+	Exit      Event
+}
+
+// Log writes the record as one warning, "gpu wake not held".
+func (w WakeNotHeld) Log(logger *slog.Logger) {
+	if logger == nil {
+		return
+	}
+	logger.Warn("gpu wake not held",
+		slog.String("work", w.Work),
+		slog.String("standby_at", timeAttr(w.StandbyAt)),
+		slog.String("standby_exit", standbyExitAttr(&w.Exit)))
 }
 
 // Log writes the fault as one record at warning level.
@@ -209,17 +257,14 @@ type Options struct {
 	State string
 	// Wake takes the wake lease while GPU work runs; nil takes none.
 	Wake WakeFunc
-	// Awake reports whether the machine is demonstrably awake now
-	// (PlatformAwake: the console display is on). A standby record never
-	// refuses work while Awake says true, and an Awake error admits the work
-	// with one log line through OnError. Nil trusts the standby records
-	// alone.
-	Awake func() (bool, error)
-	Now   func() time.Time
+	Now  func() time.Time
 	// OnFault receives each fault once its window closes: its log record
 	// and its Panel line (RES-G6).
 	OnFault func(Fault)
-	OnError func(error)
+	// OnWakeNotHeld receives one record per standby session that suspended
+	// while GPU work held the wake lease (RES-G6).
+	OnWakeNotHeld func(WakeNotHeld)
+	OnError       func(error)
 }
 
 const (
@@ -241,23 +286,18 @@ type Guard struct {
 	mu      sync.Mutex
 	losers  []Loser
 	standby bool
-	// standbySource and standbyAt are the record that began standby, and
-	// standbyGen counts standby records.
-	standbySource string
-	standbyAt     time.Time
-	standbyGen    uint64
-	// awakeSaid is set once the standing standby record was set aside
-	// because the machine was awake or its state could not be read, so it
-	// is logged once. Each admission still reads the power state.
-	awakeSaid          bool
-	standbyRefusalSaid bool
-	resetting          bool
-	lastReset          time.Time
-	resetGen           uint64
-	resetCh            chan struct{}
-	open               *Fault
-	faults             []Fault
-	quarantine         map[string]*QuarantineEntry
+	// standbyAt is the 506 of the open standby session; wakeHeld is set
+	// once GPU work held the wake lease within it, and heldBy names it.
+	standbyAt  time.Time
+	wakeHeld   bool
+	heldBy     string
+	resetting  bool
+	lastReset  time.Time
+	resetGen   uint64
+	resetCh    chan struct{}
+	open       *Fault
+	faults     []Fault
+	quarantine map[string]*QuarantineEntry
 	// stateData is the last persisted value this Guard read or saved. If a
 	// save failed and disk still holds those bytes, keep newer in-memory strikes.
 	stateData    []byte
@@ -268,8 +308,7 @@ type Guard struct {
 	damaged string
 	blind   error
 	busy    int
-	// why names the first running work while busy, for the report of a
-	// standby that began under the wake lease.
+	// why names the first running work while busy.
 	why     string
 	release func()
 }
@@ -405,25 +444,14 @@ func (g *Guard) Report(ev Event) {
 	}
 	switch ev.Kind {
 	case StandbyEnter:
+		// A standby session runs GPU work like any other: the platform stops
+		// OA's processes itself when it suspends (RES-G5).
 		g.mu.Lock()
-		entered := !g.standby || g.awakeSaid
-		g.standby = true
-		g.standbySource, g.standbyAt, g.awakeSaid = ev.Source, ev.At, false
-		g.standbyRefusalSaid = false
-		g.standbyGen++
-		running, why := g.busy, g.why
+		g.standby, g.standbyAt = true, ev.At
+		g.wakeHeld, g.heldBy = g.busy > 0, g.why
 		g.mu.Unlock()
-		// The wake lease should hold standby off while GPU work runs. The
-		// running dispatch goes on: stopping an engine is itself a GPU
-		// transition (RES-G5).
-		if entered && running > 0 {
-			g.report(fmt.Errorf("gpufault: Modern Standby began while %s held the wake lease", why))
-		}
 	case StandbyExit:
-		g.mu.Lock()
-		g.standby = false
-		g.awakeSaid = false
-		g.mu.Unlock()
+		g.standbyExit(ev)
 	case Watching:
 		g.mu.Lock()
 		g.blind = nil
@@ -437,6 +465,32 @@ func (g *Guard) Report(ev Event) {
 			g.open.Corroborated = append(g.open.Corroborated, ev.Source)
 		}
 		g.mu.Unlock()
+	}
+}
+
+// standbyExit closes the standby session: it gives the session's faults its
+// sleep fields and writes one WakeNotHeld when the platform suspended while
+// GPU work held the wake lease (RES-G6).
+func (g *Guard) standbyExit(ev Event) {
+	g.mu.Lock()
+	if !g.standby {
+		g.mu.Unlock()
+		return
+	}
+	at, held, work := g.standbyAt, g.wakeHeld, g.heldBy
+	g.standby, g.standbyAt, g.wakeHeld, g.heldBy = false, time.Time{}, false, ""
+	exit := ev
+	if g.open != nil && g.open.StandbyAt.Equal(at) && !at.IsZero() {
+		g.open.Standby = &exit
+	}
+	for i := range g.faults {
+		if !at.IsZero() && g.faults[i].StandbyAt.Equal(at) && g.faults[i].Standby == nil {
+			g.faults[i].Standby = &exit
+		}
+	}
+	g.mu.Unlock()
+	if held && ev.Suspended() && g.opts.OnWakeNotHeld != nil {
+		g.opts.OnWakeNotHeld(WakeNotHeld{Work: work, StandbyAt: at, Exit: ev})
 	}
 }
 
@@ -456,6 +510,9 @@ func (g *Guard) reset(ev Event) {
 		return
 	}
 	fault := &Fault{At: ev.At, Source: ev.Source}
+	if g.standby {
+		fault.StandbyAt = g.standbyAt
+	}
 	g.open = fault
 	losers := append([]Loser(nil), g.losers...)
 	g.mu.Unlock()
@@ -522,27 +579,11 @@ func panelLine(f Fault) string {
 	}
 }
 
-// StandbySentence is the plain sentence a gpu:standby refusal carries.
-const StandbySentence = "The computer is going to sleep; try again when it's awake."
-
-// AdmitLoad refuses a new GPU load while the machine is in Modern Standby
-// (RES-G5), and after a reset until the settle passed and the probe found
-// the adapter back (RES-G4). A refusal is a *Refusal.
-//
-// Standby is a Kernel-Power 506 with no 507 after it while the machine is
-// not demonstrably awake (Options.Awake). Windows does not always write the
-// 507: on 2026-11-12 the owner's PC was in use for hours after a 506 at
-// 04:51 with no 507, and every local chat and picture read gpu:standby.
+// AdmitLoad refuses a new GPU load after a reset until the settle passed and
+// the probe found the adapter back (RES-G4). A refusal is a *Refusal. No
+// power state refuses a load (RES-G5).
 func (g *Guard) AdmitLoad(ctx context.Context) error {
 	g.mu.Lock()
-	if g.standby {
-		source, at, gen := g.standbySource, g.standbyAt, g.standbyGen
-		g.mu.Unlock()
-		if !g.awakeNow(source, at, gen) {
-			return &Refusal{Word: WordStandby, Detail: StandbySentence}
-		}
-		g.mu.Lock()
-	}
 	if !g.resetting {
 		g.mu.Unlock()
 		return nil
@@ -562,45 +603,6 @@ func (g *Guard) AdmitLoad(ctx context.Context) error {
 	}
 	g.mu.Unlock()
 	return nil
-}
-
-// awakeNow reports whether a standing standby record is set aside: the
-// machine is awake, or its state cannot be read (fail open). Either is logged
-// once per standby record. A display that turns off later refuses again.
-func (g *Guard) awakeNow(source string, at time.Time, gen uint64) bool {
-	if g.opts.Awake == nil {
-		return false
-	}
-	awake, err := g.opts.Awake()
-	when := ""
-	if !at.IsZero() {
-		when = " at " + at.Local().Format(time.RFC3339)
-	}
-	if err == nil && !awake {
-		g.mu.Lock()
-		logRefusal := g.standby && g.standbyGen == gen && !g.standbyRefusalSaid
-		if logRefusal {
-			g.standbyRefusalSaid = true
-		}
-		g.mu.Unlock()
-		if logRefusal {
-			g.report(fmt.Errorf("gpufault: %s%s has no exit record and the display is off; GPU load refused", source, when))
-		}
-		return false
-	}
-	g.mu.Lock()
-	current := g.standby && g.standbyGen == gen
-	said := g.awakeSaid || !current
-	g.awakeSaid = g.awakeSaid || current
-	g.mu.Unlock()
-	if !said {
-		if err != nil {
-			g.report(fmt.Errorf("gpufault: %s%s has no exit record and the machine's power state cannot be read (%v); GPU work goes on", source, when, err))
-		} else {
-			g.report(fmt.Errorf("gpufault: %s%s has no exit record and the display is on; the machine is awake and GPU work goes on", source, when))
-		}
-	}
-	return true
 }
 
 // AdmitRequest is AdmitLoad for one request, and refuses a fingerprint in
@@ -734,6 +736,9 @@ func (g *Guard) Busy(why string) (end func()) {
 	first := g.busy == 1
 	if first {
 		g.why = why
+	}
+	if g.standby && !g.wakeHeld {
+		g.wakeHeld, g.heldBy = true, why
 	}
 	g.mu.Unlock()
 	if first && g.opts.Wake != nil {

@@ -14,9 +14,16 @@ import (
 // the pipe closes when this process exits, however it exits, and cat goes with
 // it. That is the lifetime a D-Bus inhibitor fd has, without a D-Bus client.
 // The echo arrives once the inhibitor is in place, so the hold is real on return.
-// With display, macOS also keeps the display on (caffeinate -d), as Windows
-// does for GPU work; a display turning off is no standby entry on Linux.
-func KeepAwake(who, why string, display bool) (func(), error) {
+// KeepAwake keeps the system out of sleep and lets the display follow the
+// person's settings: macOS caffeinate -i, Linux systemd-inhibit idle:sleep.
+func KeepAwake(who, why string) (func(), error) { return keepAwake(who, why, false) }
+
+// KeepDisplayAwake also keeps the display on (macOS caffeinate -di). Only a
+// person's own tool asks for it; no wake lease does.
+// Only oa-journeys uses it; product GPU work holds the system request alone.
+func KeepDisplayAwake(who, why string) (func(), error) { return keepAwake(who, why, true) }
+
+func keepAwake(who, why string, display bool) (func(), error) {
 	var c *exec.Cmd
 	if runtime.GOOS == "darwin" {
 		flags := "-i"

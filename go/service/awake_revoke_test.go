@@ -54,7 +54,7 @@ func TestRevokingWakeEndsTheProgramsWakeLeases(t *testing.T) {
 	// subject the test acquires as: one stand-in policy for both paths.
 	var asking Subject
 	wake := &platformWake{}
-	book := cardBook(t, card(120*gib), BookOptions{KeepAwake: wake.keep,
+	book := cardBook(t, card(120*gib), BookOptions{KeepSystemAwake: wake.keep,
 		Hold: func(_ context.Context, _ *identity.Peer, action, resource string) error {
 			return rules.decide(asking.Program, action, resource)
 		},
@@ -127,7 +127,7 @@ func TestARevokedWakeLeaseEndsWithinOneLifetimeThroughAnOutage(t *testing.T) {
 	var clock sync.Mutex
 	now := time.Now()
 	wake := &platformWake{}
-	book := cardBook(t, card(120*gib), BookOptions{KeepAwake: wake.keep,
+	book := cardBook(t, card(120*gib), BookOptions{KeepSystemAwake: wake.keep,
 		Now: func() time.Time { clock.Lock(); defer clock.Unlock(); return now },
 		Hold: func(_ context.Context, _ *identity.Peer, action, resource string) error {
 			return rules.decide(gpu.Program, action, resource)

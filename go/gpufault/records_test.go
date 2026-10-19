@@ -70,8 +70,12 @@ func TestStandbyExitKeepsItsReason(t *testing.T) {
 		t.Fatalf("read %+v %v", ev, ok)
 	}
 	awake := strings.Replace(rec, `<Data Name='Reason'>52</Data><Data Name='SleepDurationInUs'>3600000000</Data>`, `<Data Name='Reason'>52</Data><Data Name='SleepEntered'>false</Data><Data Name='DurationInUs'>2000000</Data><Data Name='SleepDurationInUs'>0</Data>`, 1)
-	if ev, ok := FromXML([]byte(awake)); !ok || ev.Reason != "52" || ev.SleepDuration != 0 {
+	if ev, ok := FromXML([]byte(awake)); !ok || ev.Reason != "52" || ev.SleepDuration != 0 || ev.Suspended() {
 		t.Fatalf("a 507 that ended before sleep read %+v %v", ev, ok)
+	}
+	slept := strings.Replace(awake, `<Data Name='SleepEntered'>false</Data>`, `<Data Name='SleepEntered'>true</Data><Data Name='DripsResidencyInUs'>5000</Data>`, 1)
+	if ev, ok := FromXML([]byte(slept)); !ok || !ev.SleepEntered || ev.Drips != 5*time.Millisecond {
+		t.Fatalf("a 507 that slept read %+v %v", ev, ok)
 	}
 	if ev, _ := FromXML([]byte(standbyOut)); ev.Reason != "" || ev.SleepDuration != 0 {
 		t.Fatalf("a 507 without EventData read %+v", ev)

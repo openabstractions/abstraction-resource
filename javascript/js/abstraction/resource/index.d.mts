@@ -65,7 +65,7 @@ export interface GroupChangeResult {
 // path or a package family, and a Windows SID or POSIX uid. amount is bytes.
 // lease is set when the hold is a lease of lease@1; grant names the rights rule
 // it sits under and is empty for a holder that never asked. detail is what the
-// holder says it holds, such as a host's model name; it is a claim.
+// holder says it holds, such as a model server's model name; it is a claim.
 export interface Holder {
   program: string;
   account: string;
@@ -131,12 +131,12 @@ export interface LeaseChangeResult {
   change: LeaseChange | null;
 }
 
-/** [Leases](https://openabstractions.github.io/reference.html#concept-resource.leases) on a scarce resource, asked back on demand. An app running OA's integration holds leases; memory no lease covers is foreign, measured and never asked to yield. Every ask, yield and refusal is a record with the asker, the holder, the amount and the time. Version 1 kills nothing and boosts nothing. */
+/** [Leases](https://openabstractions.github.io/reference.html#concept-resource.leases) on a scarce resource, asked back on demand. An application running OA's integration holds leases; memory no lease covers is foreign, measured and never asked to yield. Every yield request, yield and refusal is a record with the asker, the holder, the amount and the time. Version 1 kills nothing and boosts nothing. */
 export declare class LeasesClient {
   constructor(transport: FrameTransport);
   /** Acquire under the original authenticated job owner's existing rule. Only an explicitly designated native enforcer of the receiving account may assert subject; this record supplies no proof or authority. The service decides abstraction.resource/hold for that subject, records the lease under it, and permits the acquiring designated process to maintain it through Renew and Release. Ordinary callers, cross-account assertions and invalid native program subjects are refused. Existing Acquire remains bound to its direct caller. */
   acquireFor(subject: dependencyRights.Subject, resource: string, amount: bigint, waitMs: bigint): Promise<AcquireResult>;
-  /** Ask to reserve amount bytes for admission of the bound caller, waiting up to wait_ms (0..120000) for holders to yield. The reservation is not a physical usage quota. Order: the rights decision for abstraction.resource/hold on resource (not_permitted, or unavailable when the decision point cannot answer), then the table (insufficient when capacity is known and amount exceeds it), then holders are asked in the service's order and the result is acquired or holders_refused. Nothing is killed. */
+  /** Reserve amount bytes for admission of the bound caller, waiting up to wait_ms (0..120000) for holders to yield. The reservation is not a physical usage quota. Order: the rights decision for abstraction.resource/hold on resource (not_permitted, or unavailable when the decision point cannot answer), then the table (insufficient when capacity is known and amount exceeds it), then holders are asked in the service's order and the result is acquired or holders_refused. Nothing is killed. */
   acquire(resource: string, amount: bigint, waitMs: bigint): Promise<AcquireResult>;
   /** Acquire under a caller-chosen request key, so ObservePending can follow the wait. Semantics and order are Acquire's. request is 16..128 characters from A-Z a-z 0-9 _ -, scoped to the bound caller; one pending request per key, and a duplicate answers invalid before the rights decision. The key grants nothing. */
   acquireRequest(request: string, resource: string, amount: bigint, waitMs: bigint): Promise<AcquireResult>;

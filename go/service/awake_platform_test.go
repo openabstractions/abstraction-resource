@@ -52,7 +52,7 @@ func TestARefusedPlatformWakeRequestIsRecordedOnce(t *testing.T) {
 	now := time.Now()
 	log := &recordedLog{}
 	book := cardBook(t, card(120*gib), BookOptions{Log: log.logger(), Now: func() time.Time { return now },
-		KeepAwake: func(string) (func(), error) { return nil, errors.New("no power request") }})
+		KeepSystemAwake: func(string) (func(), error) { return nil, errors.New("no power request") }})
 	gpu := Subject{Program: `C:\oa\modelhostd.exe`, Account: "S-1-5-21-7-1001"}
 	id := gpuLeases(t, book, gpu)
 	for range 5 {
@@ -69,13 +69,13 @@ func TestARefusedPlatformWakeRequestIsRecordedOnce(t *testing.T) {
 	}
 }
 
-// RES-A1: acquired wake leases of GPU holders keep one platform wake request
+// RES-A1: acquired wake leases of GPU holders keep one system wake request
 // while any lives; the last release or expiry gives it back, and a
 // connection-owned hold takes none.
 func TestAcquiredWakeLeasesHoldOnePlatformRequest(t *testing.T) {
 	now := time.Now()
 	wake := &platformWake{}
-	book := cardBook(t, card(120*gib), BookOptions{Now: func() time.Time { return now }, KeepAwake: wake.keep})
+	book := cardBook(t, card(120*gib), BookOptions{Now: func() time.Time { return now }, KeepSystemAwake: wake.keep})
 	gpu := Subject{Program: `C:\oa\modelhostd.exe`, Account: "S-1-5-21-7-1001"}
 	other := Subject{Program: `C:\oa\thenoise.exe`, Account: "S-1-5-21-7-1001"}
 	first := gpuLeases(t, book, gpu)
@@ -101,43 +101,5 @@ func TestAcquiredWakeLeasesHoldOnePlatformRequest(t *testing.T) {
 	release()
 	if taken, _ := wake.counts(); taken != 1 {
 		t.Fatalf("a connection-owned hold took a second platform request: %d", taken)
-	}
-}
-
-// RES-A1, RES-G5: the wake request keeps the display on, which also holds
-// off the screen saver and the lock, so the book holds it only while the
-// wake lease's holder holds a card lease: a wake lease alone takes none, the
-// card lease that joins it takes it, and the card's release gives it back
-// while the wake lease still lives. Another program's card lease keeps no
-// other program's wake lease.
-func TestTheWakeRequestNeedsACardLease(t *testing.T) {
-	wake := &platformWake{}
-	book := cardBook(t, card(120*gib), BookOptions{KeepAwake: wake.keep})
-	who := Subject{Program: `C:\oa\modelhostd.exe`, Account: "S-1-5-21-7-1001"}
-	if lease := book.Acquire(context.Background(), who, &identity.Peer{}, ResourceAwake, 0, 0); lease.Outcome != wire.AcquireOutcomeAcquired {
-		t.Fatalf("wake acquire read %s", lease.Outcome)
-	}
-	if taken, _ := wake.counts(); taken != 0 {
-		t.Fatal("a wake lease with no card lease took the platform request")
-	}
-	other := Subject{Program: `C:\oa\other.exe`, Account: "S-1-5-21-7-1001"}
-	if lease := book.Acquire(context.Background(), other, &identity.Peer{}, instrument.Card0, gib, 0); lease.Outcome != wire.AcquireOutcomeAcquired {
-		t.Fatalf("other card acquire read %s", lease.Outcome)
-	}
-	if taken, _ := wake.counts(); taken != 0 {
-		t.Fatal("another program's card lease kept this program's wake lease awake")
-	}
-	cardLease := book.Acquire(context.Background(), who, &identity.Peer{}, instrument.Card0, gib, 0)
-	if cardLease.Outcome != wire.AcquireOutcomeAcquired {
-		t.Fatalf("card acquire read %s", cardLease.Outcome)
-	}
-	if taken, released := wake.counts(); taken != 1 || released != 0 {
-		t.Fatalf("with the card lease: taken %d released %d", taken, released)
-	}
-	if !book.Release(who, cardLease.Lease.ID).Applied {
-		t.Fatal("card release")
-	}
-	if taken, released := wake.counts(); taken != 1 || released != 1 {
-		t.Fatalf("after the card's release: taken %d released %d", taken, released)
 	}
 }

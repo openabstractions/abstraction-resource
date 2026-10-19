@@ -26,7 +26,10 @@ func TestWindowsCardCapacityReported(t *testing.T) {
 	if reading.Capacity != adapter || reading.Capacity <= 0 {
 		t.Fatalf("card:0 capacity = %d, adapter figure %d", reading.Capacity, adapter)
 	}
-	t.Logf("card:0 capacity %.1f GiB, machine memory %.1f GiB", float64(reading.Capacity)/(1<<30), float64(MachineMemory())/(1<<30))
+	record, _ := card0Adapter()
+	t.Logf("card:0 %q capacity %.1f GiB (dedicated %.1f, shared %.1f, discrete %v, local budget %.1f, non-local budget %.1f, pool %q), machine memory %.1f GiB",
+		record.Name, float64(reading.Capacity)/(1<<30), float64(record.Dedicated)/(1<<30), float64(record.Shared)/(1<<30), record.Discrete,
+		float64(record.Local.Budget)/(1<<30), float64(record.NonLocal.Budget)/(1<<30), PoolOf(GPUCounters(), Card0), float64(MachineMemory())/(1<<30))
 }
 
 // The DXGI description sums the GPU-visible figures of a hardware adapter

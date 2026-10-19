@@ -26,8 +26,8 @@ func TestAcquireForKeepsAppsSeparateThroughRevocationAndFinalRelease(t *testing.
 	b := rights.Subject{Account: account, Program: filepath.Join(t.TempDir(), "app-b.exe")}
 	permit := map[string]bool{a.Program: true, b.Program: true}
 	var policyMu sync.RWMutex
-	system, display := &platformWake{}, &platformWake{}
-	book := cardBook(t, card(120*gib), BookOptions{KeepSystemAwake: system.keep, KeepAwake: display.keep,
+	system := &platformWake{}
+	book := cardBook(t, card(120*gib), BookOptions{KeepSystemAwake: system.keep,
 		Standing: func(_ context.Context, s Subject, action, resource string) error {
 			policyMu.RLock()
 			defer policyMu.RUnlock()
@@ -78,9 +78,6 @@ func TestAcquireForKeepsAppsSeparateThroughRevocationAndFinalRelease(t *testing.
 	awaitFixtureWake(t, book)
 	if taken, released := system.counts(); taken != 1 || released != 1 {
 		t.Fatal(taken, released)
-	}
-	if taken, _ := display.counts(); taken != 0 {
-		t.Fatal("download woke display")
 	}
 }
 

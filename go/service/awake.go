@@ -52,7 +52,7 @@ func (b *Book) finishWakeHost(host *Host) {
 			delete(b.leases, id)
 		}
 	}
-	b.wantWake(0, 0)
+	b.wantWake(0)
 	b.mu.Unlock()
 	host.leaseReports.wait()
 	b.mu.Lock()

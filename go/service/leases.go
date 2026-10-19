@@ -213,7 +213,6 @@ type Book struct {
 	// the instrument's samples carry no process identity (RES-L2); nil
 	// where the instrument has no such measurement.
 	child           func(pid int, startID string) (int64, error)
-	keepAwake       func(why string) (func(), error)
 	keepSystemAwake func(why string) (func(), error)
 	wake            wakeWork
 	saves           leaseSaveWork
@@ -290,12 +289,9 @@ type BookOptions struct {
 	// exact process. Nil takes the instrument's own (instrument.ChildMeasured)
 	// where it has one; injection permits deterministic accounting tests.
 	ChildUsage func(pid int, startID string) (int64, error)
-	// KeepAwake takes the platform's wake request and returns its release.
-	// The book holds one request while any lease of resource awake granted
-	// through Acquire lives beside its holders card lease, and releases it
-	// when the last pair ends (RES-A1). KeepSystemAwake owns non-card holds.
-	KeepAwake func(why string) (release func(), err error)
-	// KeepSystemAwake keeps non-card wake leases awake without requiring the display.
+	// KeepSystemAwake takes the platform's system-required wake request and
+	// returns its release. The book holds one request while any lease of
+	// resource awake lives, and releases it when the last ends (RES-A1).
 	KeepSystemAwake func(why string) (release func(), err error)
 	// Standing decides ActionHold again for a live lease's holder, by the
 	// subject the lease names, with no call in flight and asking nobody.
@@ -330,8 +326,8 @@ func OpenBook(options BookOptions) (*Book, error) {
 	b := &Book{table: options.Table, log: options.Log,
 		path: options.Path, now: options.Now, lifetime: options.Lifetime, settle: options.Settle,
 		hold: options.Hold, yield: options.Yield, standing: options.Standing, inspect: options.InspectProcess, child: options.ChildUsage,
-		watches:   map[string]*watch.ExitSource{},
-		keepAwake: options.KeepAwake, keepSystemAwake: options.KeepSystemAwake, observe: watch.NewGate(watch.DefaultWaiters),
+		watches:         map[string]*watch.ExitSource{},
+		keepSystemAwake: options.KeepSystemAwake, observe: watch.NewGate(watch.DefaultWaiters),
 		pending: map[pendingKey]*pendingAcquire{}, pendingObserve: watch.NewGate(watch.DefaultWaiters),
 		epoch: rand.Text(), leases: map[string]*record{}, waiting: map[uint64]*question{}, words: map[string]*waitingWord{},
 		asking: map[string]int{}, renewed: make(chan struct{}, 1)}
@@ -523,35 +519,26 @@ func (b *Book) saveShortenedRestoredDeadlines() {
 	}
 }
 
-// syncAwake partitions wake leases between system-only holds and the
-// provisional card-paired display holds. The caller holds mu.
 // cardPrefix begins every card resource, card:0 first.
 const cardPrefix = "card:"
 
+// syncAwake counts the wake leases that want the system request. The caller
+// holds mu.
 func (b *Book) syncAwake() {
 	b.syncAwakeAt(time.Time{})
 }
 
 func (b *Book) syncAwakeAt(now time.Time) {
 	if b.wakeStopped {
-		b.wantWake(0, 0)
+		b.wantWake(0)
 		return
 	}
-	carding := map[Subject]bool{}
-	for _, lease := range b.leases {
-		if strings.HasPrefix(lease.Resource, cardPrefix) && !lease.held && !lease.restored && lease.RenewBy.After(now) {
-			carding[lease.subject()] = true
-		}
-	}
-	live := 0
 	system := 0
 	for _, lease := range b.leases {
 		if lease.restored || !lease.held && !lease.RenewBy.After(now) {
 			continue
 		}
-		if lease.Resource == ResourceAwake && !lease.held && carding[lease.subject()] {
-			live++
-		} else if lease.Resource == ResourceAwake && !lease.recordOnly {
+		if lease.Resource == ResourceAwake && !lease.recordOnly {
 			// A checked hold waiting for its own attempt cannot keep an
 			// older request on. Its demand joins at system start admission.
 			if hold := b.wake.holds[lease.ID]; hold == nil || hold.attempt != 0 {
@@ -559,7 +546,7 @@ func (b *Book) syncAwakeAt(now time.Time) {
 			}
 		}
 	}
-	b.wantWake(system, live)
+	b.wantWake(system)
 }
 
 // serial reads the counter out of a lease id so a restart never reissues one.

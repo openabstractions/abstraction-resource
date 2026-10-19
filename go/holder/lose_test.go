@@ -137,11 +137,11 @@ func TestAResetDuringTheLeaseWaitReleasesTheUnusedGrant(t *testing.T) {
 	}
 }
 
-// RES-G4, RES-G5: Admit is asked before a new load, and a refusal asks for no
+// RES-G4: Admit is asked before a new load, and a refusal asks for no
 // lease; a resident component is not asked again.
 func TestAdmitRefusesALoadBeforeAnyLease(t *testing.T) {
 	leases := &testLeases{}
-	refuse := errors.New("gpu:standby")
+	refuse := errors.New("gpu:resetting")
 	var asked int
 	var mu sync.Mutex
 	h, err := New(Options{Leases: leases, Resource: "card:0", Idle: time.Hour, Admit: func(context.Context, string) error {

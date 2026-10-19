@@ -367,3 +367,16 @@ deadline (RES-L3). `AcquireResult` is a closed record of the published
 `leases@1`, and CONV-V1 keeps it from gaining a member. The reason field,
 `retry_after_ms` and the queued grant come with `leases@2`
 (ticket W1-05a).
+
+## 2026-12-16: GPU work runs with the display off
+
+A Qwen run was refused `gpu:standby` at 08:01 while the owner's PC was awake
+with its screen off. The owner: models are used while the screen is off.
+`decisions/RULING-2026-12-16-gpu-screen-off.md` found no record linking
+screen-off GPU work to a reset on this PC. `gpu:standby`, the display-state
+reader and the bounded wait are gone (RES-G5). Every wake lease, GPU work's
+included, holds the system-required request alone, so the display may turn
+off and lock (RES-A1); `BookOptions.KeepAwake` and `job.PlatformGPU` are
+gone. The reader keeps the 507's sleep fields, a fault names the standby
+session open at it, and a 507 that says the platform suspended under a held
+GPU wake lease writes one `gpu wake not held` record (RES-G1, RES-G6).

@@ -539,7 +539,7 @@ inline const std::vector<std::string> kResourceErrorCodes = {"internal", "invali
 // path or a package family, and a Windows SID or POSIX uid. amount is bytes.
 // lease is set when the hold is a lease of lease@1; grant names the rights rule
 // it sits under and is empty for a holder that never asked. detail is what the
-// holder says it holds, such as a host's model name; it is a claim.
+// holder says it holds, such as a model server's model name; it is a claim.
 struct Holder {
     std::string program;
     std::string account;
@@ -698,9 +698,10 @@ struct GroupChangeResult {
 // <owner>/<name>; question the pending question's id; credential the
 // credential's name; retry_after_ms the earliest useful retry in milliseconds,
 // omitted when zero. Stop asking is denied with ask none. Current carriers
-// include config@2, messages@1, registry@3, endpoint@2 and chat@3, declared in
-// config.thrift, messages.thrift, registration.thrift and inference.thrift.
-// Other services adopt it in their scheduled versions.
+// include config@2, messages@1, registry@3, endpoint@2, chat@3 and models@1,
+// declared in config.thrift, messages.thrift, registration.thrift,
+// inference.thrift and models.thrift. Other services adopt it in their
+// scheduled versions.
 struct EndpointRefusalDetail {
     std::string source;
     EndpointRefusalDecision decision{};

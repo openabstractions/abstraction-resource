@@ -63,6 +63,14 @@ var recordMessages = map[string]string{
 // receives oa_event, resource and took_ms.
 const privateSuffix = ".private"
 
+// LeaseAttribute and AskerLeaseAttribute name a record's lease and the
+// asking lease in its private attributes, the keys the person's log viewer
+// reads them by.
+const (
+	LeaseAttribute      = "lease" + privateSuffix
+	AskerLeaseAttribute = "asker_lease" + privateSuffix
+)
+
 // attrs are the record's attributes: oa_event, resource and took_ms, and
 // each non-empty fact of the event as a private value, amount always.
 func (r auditRecord) attrs() []slog.Attr {
@@ -71,11 +79,11 @@ func (r auditRecord) attrs() []slog.Attr {
 		out = append(out, slog.String("resource", r.Resource))
 	}
 	for _, field := range [...]struct{ key, value string }{
-		{"asker", r.Asker}, {"asker_lease", r.AskerLease}, {"holder", r.Holder}, {"lease", r.Lease},
-		{"label", r.Label}, {"answer", r.Answer},
+		{"asker" + privateSuffix, r.Asker}, {AskerLeaseAttribute, r.AskerLease}, {"holder" + privateSuffix, r.Holder},
+		{LeaseAttribute, r.Lease}, {"label" + privateSuffix, r.Label}, {"answer" + privateSuffix, r.Answer},
 	} {
 		if field.value != "" {
-			out = append(out, slog.String(field.key+privateSuffix, field.value))
+			out = append(out, slog.String(field.key, field.value))
 		}
 	}
 	out = append(out, slog.String("amount"+privateSuffix, strconv.FormatInt(r.Amount, 10)))

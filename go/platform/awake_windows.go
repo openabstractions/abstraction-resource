@@ -70,21 +70,24 @@ func (kernelPower) close(h syscall.Handle) {
 	syscall.CloseHandle(h)
 }
 
-// keepAwake takes one power request that keeps the system from idling into
-// sleep. With display it also keeps the display on: on a Modern Standby
-// machine the display turning off is the standby entry, and a system-required
-// request alone did not hold it off (research/live-runs/2026-10-02.md,
-// "Modern Standby": the idle timeout entered standby at 00:57:24 under such a
-// hold, and a display-required one left it at 00:59:08 and held it through
-// every run). Each request type set is cleared on release.
-func KeepAwake(who, why string, display bool) (func(), error) {
+// KeepAwake takes one system-required power request: the system stays out
+// of sleep and the display follows the person's settings. Every wake lease
+// holds this request (RES-A1). The request is cleared on release.
+func KeepAwake(who, why string) (func(), error) {
+	return keepRequests(who, why, powerSystemRequired)
+}
+
+// KeepDisplayAwake also keeps the display on. Only a person's own tool asks
+// for it, such as a journey run that reads the screen; no wake lease does.
+// Only oa-journeys uses it; product GPU work holds the system request alone.
+func KeepDisplayAwake(who, why string) (func(), error) {
+	return keepRequests(who, why, powerSystemRequired, powerDisplayRequired)
+}
+
+func keepRequests(who, why string, kinds ...uintptr) (func(), error) {
 	h, err := power.create(who + ": " + why)
 	if err != nil {
 		return nil, err
-	}
-	kinds := []uintptr{powerSystemRequired}
-	if display {
-		kinds = append(kinds, powerDisplayRequired)
 	}
 	for i, kind := range kinds {
 		if err := power.set(h, kind); err != nil {

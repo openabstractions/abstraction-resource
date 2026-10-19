@@ -27,33 +27,23 @@ type wakeHoldAttempt struct {
 }
 
 type wakeWork struct {
-	system, display wakeRequest
-	holds           map[string]*wakeHoldAttempt
-	revision        uint64
-	changed         chan struct{}
+	system   wakeRequest
+	holds    map[string]*wakeHoldAttempt
+	revision uint64
+	changed  chan struct{}
 }
 
 // wantWake records the current lease projection under Book.mu. Each
 // platform operation is counted in its request before its goroutine starts.
-func (b *Book) wantWake(system, display int) {
-	b.wake.system.wanted, b.wake.display.wanted = system, display
+func (b *Book) wantWake(system int) {
+	b.wake.system.wanted = system
 	b.wake.revision++
 	b.planWake()
 }
 
 func (b *Book) planWake() {
-	w := &b.wake
-	system, display := &w.system, &w.display
-	b.maybeStartWake(system, b.keepSystemAwake, "system wake")
-	b.maybeStartWake(display, b.keepAwake, "wake")
-
-	// A display request that is being replaced by a system request stays
-	// until the system request has started or failed; its own outcome ends
-	// the overlap.
-	replaceSystem := display.wanted > 0 && display.starting
-	replaceDisplay := system.wanted > 0 && system.starting && display.release != nil && display.wanted == 0
-	b.maybeReleaseWake(system, replaceSystem)
-	b.maybeReleaseWake(display, replaceDisplay)
+	b.maybeStartWake(&b.wake.system, b.keepSystemAwake, "system wake")
+	b.maybeReleaseWake(&b.wake.system)
 	b.notifyWake()
 }
 
@@ -121,14 +111,11 @@ func (b *Book) maybeStartWake(request *wakeRequest, keep func(string) (func(), e
 	}()
 }
 
-func (b *Book) maybeReleaseWake(request *wakeRequest, replacing bool) {
+func (b *Book) maybeReleaseWake(request *wakeRequest) {
 	if request.starting || request.ending {
 		return
 	}
 	if request.release != nil && (request.wanted == 0 || request.err != nil) {
-		if replacing {
-			return
-		}
 		request.ending = true
 		release := request.release
 		go func() {
@@ -193,8 +180,7 @@ func (b *Book) waitOwnWakeLocked() {
 	}
 	revision := b.wake.revision
 	b.waitWakeLocked(func() bool {
-		return b.wake.system.settled >= revision && b.wake.display.settled >= revision &&
-			!b.wake.system.recorded && !b.wake.display.recorded
+		return b.wake.system.settled >= revision && !b.wake.system.recorded
 	})
 }
 
@@ -205,6 +191,6 @@ func (b *Book) waitUnneededWake() {
 		return w.wanted == 0 && (w.starting || w.ending || w.release != nil)
 	}
 	b.waitWakeLocked(func() bool {
-		return !unneeded(&b.wake.system) && !unneeded(&b.wake.display)
+		return !unneeded(&b.wake.system)
 	})
 }

@@ -62,36 +62,16 @@ func withFakePower(t *testing.T) *fakePower {
 	return fake
 }
 
-// RES-A1, RES-G5: the hold the runtime keeps for GPU work also requires the
-// display, since on a Modern Standby machine the display turning off is the
-// standby entry; a system-required request alone let this machine enter
-// standby at 00:57:24 on 2026-10-02 (research/live-runs/2026-10-02.md). The
-// display is required only while the hold lasts, and every other hold, a
-// download's, requires the system alone.
-func TestTheGPUHoldRequiresTheDisplayAndOnlyWhileHeld(t *testing.T) {
+// RES-A1, RES-G5: a wake lease's hold, GPU work's included, asks only for
+// the system-required request, so the display may turn off and lock.
+func TestTheWakeHoldAsksOnlyForTheSystemRequest(t *testing.T) {
 	fake := withFakePower(t)
-	held, err := KeepAwake("openabstractions", "1 wake lease(s) of abstraction.resource", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"create openabstractions: 1 wake lease(s) of abstraction.resource", "set 1 system", "set 1 display"}; !slices.Equal(fake.calls, want) {
-		t.Fatalf("a GPU hold made %q, want %q", fake.calls, want)
-	}
-	held()
-	if want := []string{"clear 1 system", "clear 1 display", "close 1"}; !slices.Equal(fake.calls[3:], want) {
-		t.Fatalf("releasing a GPU hold made %q, want %q", fake.calls[3:], want)
-	}
-
-	fake.calls = nil
-	held, err = KeepAwake("download", "job 1", false)
+	held, err := KeepAwake("openabstractions", "1 system wake lease(s) of abstraction.resource")
 	if err != nil {
 		t.Fatal(err)
 	}
 	held()
-	if slices.ContainsFunc(fake.calls, func(c string) bool { return c == "set 2 display" }) {
-		t.Fatalf("a download's hold required the display: %q", fake.calls)
-	}
-	if want := []string{"create download: job 1", "set 2 system", "clear 2 system", "close 2"}; !slices.Equal(fake.calls, want) {
-		t.Fatalf("a download's hold made %q, want %q", fake.calls, want)
+	if want := []string{"create openabstractions: 1 system wake lease(s) of abstraction.resource", "set 1 system", "clear 1 system", "close 1"}; !slices.Equal(fake.calls, want) {
+		t.Fatalf("a wake hold made %q, want %q", fake.calls, want)
 	}
 }

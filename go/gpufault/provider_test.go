@@ -19,12 +19,34 @@ import (
 type lockedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
+	// wrote, when set, receives each record after it is written.
+	wrote func(string)
 }
 
 func (b *lockedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
+	n, err := b.buf.Write(p)
+	wrote := b.wrote
+	b.mu.Unlock()
+	if wrote != nil {
+		wrote(string(p))
+	}
+	return n, err
+}
+
+// notify makes each later record that contains text close the returned
+// channel once.
+func (b *lockedBuffer) notify(text string) <-chan struct{} {
+	seen := make(chan struct{})
+	var once sync.Once
+	b.mu.Lock()
+	b.wrote = func(record string) {
+		if strings.Contains(record, text) {
+			once.Do(func() { close(seen) })
+		}
+	}
+	b.mu.Unlock()
+	return seen
 }
 
 func (b *lockedBuffer) String() string {

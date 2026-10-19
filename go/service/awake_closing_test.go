@@ -116,9 +116,9 @@ func TestRestoredWakeClosingStillReleasesAndSettlesRefusals(t *testing.T) {
 			type refusalKey struct{}
 			clock := &settableClock{now: time.Now()}
 			checked, finish := make(chan struct{}), make(chan struct{})
-			var system, display platformWake
+			var system platformWake
 			book := cardBook(t, card(120*gib), BookOptions{
-				Now: clock.read, KeepSystemAwake: system.keep, KeepAwake: display.keep,
+				Now: clock.read, KeepSystemAwake: system.keep,
 				Standing: func(ctx context.Context, _ Subject, _, _ string) error {
 					if refused, explicit := ctx.Value(refusalKey{}).(bool); explicit {
 						if refused {
@@ -140,13 +140,9 @@ func TestRestoredWakeClosingStillReleasesAndSettlesRefusals(t *testing.T) {
 				t.Fatal(err)
 			}
 			var saved wire.Lease
-			var cardID string
 			for _, row := range book.Leases() {
 				if row.ID == id {
 					saved = row
-				}
-				if row.Resource == instrument.Card0 {
-					cardID = row.ID
 				}
 			}
 			host, stop := serveRestoredWake(t, book, nil)
@@ -156,8 +152,8 @@ func TestRestoredWakeClosingStillReleasesAndSettlesRefusals(t *testing.T) {
 			}
 			endHold()
 			awaitFixtureWake(t, book)
-			if took, released := system.counts(); took != 1 || released != 1 {
-				t.Fatalf("connection released while stopping: took %d, released %d", took, released)
+			if took, released := system.counts(); took != 1 || released != 0 {
+				t.Fatalf("connection ended while the wake lease lives: took %d, released %d", took, released)
 			}
 			permit := context.WithValue(t.Context(), refusalKey{}, false)
 			if change := book.renew(permit, restoredWakeOwner, id); !change.Applied || change.Lease == nil || change.Lease.RenewBy != saved.RenewBy {
@@ -166,8 +162,8 @@ func TestRestoredWakeClosingStillReleasesAndSettlesRefusals(t *testing.T) {
 			refuse := context.WithValue(t.Context(), refusalKey{}, true)
 			switch ending {
 			case "release":
-				if change := book.Release(restoredWakeOwner, cardID); !change.Applied {
-					t.Fatal("card release was dropped")
+				if change := book.Release(restoredWakeOwner, id); !change.Applied {
+					t.Fatal("wake release was dropped")
 				}
 			case "expire":
 				clock.set(clock.read().Add(2 * DefaultLifetime))
@@ -182,11 +178,8 @@ func TestRestoredWakeClosingStillReleasesAndSettlesRefusals(t *testing.T) {
 				}
 			}
 			awaitFixtureWake(t, book)
-			if took, released := display.counts(); took != 1 || released != 1 {
-				t.Fatalf("display request survived %s: took %d, released %d", ending, took, released)
-			}
-			if took, _ := system.counts(); took != 1 {
-				t.Fatalf("shutdown started another system request: %d starts", took)
+			if took, released := system.counts(); took != 1 || released != 1 {
+				t.Fatalf("system request after %s: took %d, released %d", ending, took, released)
 			}
 			close(finish)
 			stop()
@@ -244,23 +237,8 @@ func TestRestoredWakeRefusalBegunBeforeHostStillApplies(t *testing.T) {
 	stop()
 }
 
-func TestRestoredWakeFailedDisplayStartStillReleasesSystem(t *testing.T) {
-	var system platformWake
-	book := cardBook(t, card(120*gib), BookOptions{
-		KeepSystemAwake: system.keep,
-		KeepAwake:       func(string) (func(), error) { return nil, errors.New("fixture display request failed") },
-	})
-	acquireSavedWake(t, book, restoredWakeOwner)
-	if card := book.Acquire(t.Context(), restoredWakeOwner, &identity.Peer{}, instrument.Card0, gib, 0); card.Outcome != wire.AcquireOutcomeAcquired {
-		t.Fatalf("fixture card acquire: %+v", card)
-	}
-	if took, released := system.counts(); took != 1 || released != 1 {
-		t.Fatalf("display failure retained system: took %d, released %d", took, released)
-	}
-}
-
-func TestRestoredWakeCloseJoinsHeldDisplayOrConnectionCall(t *testing.T) {
-	for _, kind := range []string{"display", "display error", "connection"} {
+func TestRestoredWakeCloseJoinsHeldLeaseOrConnectionCall(t *testing.T) {
+	for _, kind := range []string{"lease", "lease error", "connection"} {
 		t.Run(kind, func(t *testing.T) {
 			ready, entered, proceed := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			var once sync.Once
@@ -273,7 +251,7 @@ func TestRestoredWakeCloseJoinsHeldDisplayOrConnectionCall(t *testing.T) {
 				case <-t.Context().Done():
 					return nil, t.Context().Err()
 				}
-				if kind == "display error" {
+				if kind == "lease error" {
 					return nil, failed
 				}
 				return platform.keep(why)
@@ -282,11 +260,7 @@ func TestRestoredWakeCloseJoinsHeldDisplayOrConnectionCall(t *testing.T) {
 				once.Do(func() { close(ready) })
 				return nil
 			}}
-			if kind == "connection" {
-				options.KeepSystemAwake = keep
-			} else {
-				options.KeepAwake = keep
-			}
+			options.KeepSystemAwake = keep
 			book := cardBook(t, card(120*gib), options)
 			if result := book.Acquire(t.Context(), restoredWakeOwner, &identity.Peer{}, instrument.Card0, gib, 0); result.Outcome != wire.AcquireOutcomeAcquired {
 				t.Fatalf("fixture card acquire: %+v", result)
@@ -335,7 +309,7 @@ func TestRestoredWakeCloseJoinsHeldDisplayOrConnectionCall(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := 1
-			if kind == "display error" {
+			if kind == "lease error" {
 				want = 0
 			}
 			if took, released := platform.counts(); took != want || released != want {

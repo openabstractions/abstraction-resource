@@ -15,10 +15,10 @@ import (
 
 func TestNonCardWakeSystemLifetimeAndRevocation(t *testing.T) {
 	now := time.Now()
-	system, display := &platformWake{}, &platformWake{}
+	system := &platformWake{}
 	permit := true
 	book := cardBook(t, card(120*gib), BookOptions{Now: func() time.Time { return now },
-		KeepSystemAwake: system.keep, KeepAwake: display.keep,
+		KeepSystemAwake: system.keep,
 		Standing: func(context.Context, Subject, string, string) error {
 			if !permit {
 				return errors.New("revoked")
@@ -36,9 +36,6 @@ func TestNonCardWakeSystemLifetimeAndRevocation(t *testing.T) {
 	first, second := take(), take()
 	if taken, released := system.counts(); taken != 1 || released != 0 {
 		t.Fatal(taken, released)
-	}
-	if taken, _ := display.counts(); taken != 0 {
-		t.Fatal("non-card wake required display")
 	}
 	book.Release(who, first)
 	if _, released := system.counts(); released != 0 {
@@ -63,27 +60,23 @@ func TestNonCardWakeSystemLifetimeAndRevocation(t *testing.T) {
 	}
 }
 
-func TestCardWakeKeepsDisplayAndReturnsToSystem(t *testing.T) {
-	system, display := &platformWake{}, &platformWake{}
-	book := cardBook(t, card(120*gib), BookOptions{KeepSystemAwake: system.keep, KeepAwake: display.keep})
+// RES-A1, RES-G5: a wake lease beside a card lease keeps the same system
+// request as any other wake lease; the card lease changes nothing.
+func TestCardWakeKeepsTheSystemRequest(t *testing.T) {
+	system := &platformWake{}
+	book := cardBook(t, card(120*gib), BookOptions{KeepSystemAwake: system.keep})
 	who := Subject{Program: `C:\render.exe`, Account: "account"}
 	book.Acquire(context.Background(), who, &identity.Peer{}, ResourceAwake, 0, 0)
 	card := book.Acquire(context.Background(), who, &identity.Peer{}, instrument.Card0, gib, 0)
 	if card.Outcome != wire.AcquireOutcomeAcquired {
 		t.Fatal(card.Outcome)
 	}
-	if taken, released := display.counts(); taken != 1 || released != 0 {
-		t.Fatal("display pair", taken, released)
-	}
-	if taken, released := system.counts(); taken != 1 || released != 1 {
-		t.Fatal("system to display", taken, released)
+	if taken, released := system.counts(); taken != 1 || released != 0 {
+		t.Fatal("card joined", taken, released)
 	}
 	book.Release(who, card.Lease.ID)
-	if taken, released := display.counts(); taken != 1 || released != 1 {
+	if taken, released := system.counts(); taken != 1 || released != 0 {
 		t.Fatal("card ended", taken, released)
-	}
-	if taken, released := system.counts(); taken != 2 || released != 1 {
-		t.Fatal("display to system", taken, released)
 	}
 }
 

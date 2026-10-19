@@ -21,9 +21,10 @@ import (
 // device.
 //
 // The reader takes `\GPU Process Memory(*)\Total Committed` alone, per
-// process. It used to sum Local Usage and Dedicated Usage instead.
-// research/resources/MEASUREMENT-2026-09-22.md found that on the owner's AMD
-// APU, Dedicated Usage and Shared Usage split the same bytes Local Usage
+// process, on an integrated card:0, and `Dedicated Usage` alone on a discrete
+// one, whose capacity is its own memory. It used to sum Local Usage and
+// Dedicated Usage instead. research/resources/MEASUREMENT-2026-09-22.md
+// found that on the owner's AMD APU, Dedicated Usage and Shared Usage split the same bytes Local Usage
 // reported for every process in that run. The old sum double-counted the
 // Dedicated share: +1.5% for one loaded model, and the machine total ran
 // 12.2% over the adapter-wide counter with two models loaded. Total Committed
@@ -68,9 +69,17 @@ type gpuCounters struct{}
 func (gpuCounters) Name() string        { return NameWindowsGPUCounters }
 func (gpuCounters) Resources() []string { return []string{Card0} }
 
-// PoolOf reads card:0 as carved from memory: card and memory leases count
-// against each other (CONTRACT.md RES-L2).
-func (gpuCounters) PoolOf(resource string) string { return sharedWithMemory(resource) }
+// PoolOf reads a discrete card:0 as its own pool and an integrated one as
+// carved from memory, where card and memory leases count against each other.
+// It answers from card:0's kept read and never calls
+// DXGI: the lease book asks it under its lock. Before the first read, and for
+// every other card, a card is carved from memory.
+func (gpuCounters) PoolOf(resource string) string {
+	if resource == Card0 {
+		return card0(false).Pool()
+	}
+	return sharedWithMemory(resource)
+}
 
 // PDH's GPU rows name a PID without the creation identity of the process
 // instance it measured. A later handle lookup cannot prove that identity.
@@ -81,8 +90,7 @@ func (gpuCounters) VerifiedProcessSamples() bool { return false }
 // on the Radeon 8060S (research/loans-2b/README.md): after a 512 MiB
 // exportable allocation was imported read-only, the exporter's and the
 // importer's \GPU Process Memory Total Committed each showed the whole
-// allocation, while the adapter's committed memory grew by it once
-// (CONTRACT.md RES-L13).
+// allocation, while the adapter's committed memory grew by it once.
 func (gpuCounters) AttributesImports() bool { return true }
 
 // ChildUsage measures a bound child through a handle on that process
@@ -91,25 +99,33 @@ func (gpuCounters) ChildUsage(pid int, startID string) (int64, error) {
 	return ChildUsage(pid, startID)
 }
 
-// card0 is card:0's capacity, the largest hardware adapter's GPU-visible
-// memory, and the PDH instance token of that adapter's LUID. The adapter does
-// not change while the machine runs, so a successful read is kept; a failed
-// one answers zero and "" and is tried again next time.
-var card0 = func() func() (int64, string) {
+// card0 is card:0's adapter record: the hardware adapter that can map the
+// most memory. The adapter does not change while the machine runs, so a
+// successful read is kept. read false answers from the kept read alone; a
+// failed or missing read answers the zero record, which has no capacity and
+// is carved from memory, and read true tries again next time.
+var card0 = func() func(read bool) adapterRecord {
 	var mu sync.Mutex
-	var known int64
-	var adapter string
-	return func() (int64, string) {
+	var known adapterRecord
+	return func(read bool) adapterRecord {
 		mu.Lock()
 		defer mu.Unlock()
-		if known <= 0 {
-			if bytes, luid, err := card0Adapter(); err == nil {
-				known, adapter = bytes, adapterInstance(luid.HighPart, luid.LowPart)
+		if read && known.Visible() <= 0 {
+			if record, err := card0Adapter(); err == nil {
+				known = record
 			}
 		}
-		return known, adapter
+		return known
 	}
 }()
+
+// Per-process usage counters. Total Committed is every byte a process holds
+// on an adapter; Dedicated Usage is the part in the adapter's own memory,
+// the pool a discrete card's capacity counts.
+const (
+	counterTotalCommitted = `\GPU Process Memory(*)\Total Committed`
+	counterDedicatedUsage = `\GPU Process Memory(*)\Dedicated Usage`
+)
 
 // readCounters reads PDH counter paths; tests replace it with fixed rows.
 var readCounters = counters
@@ -119,14 +135,21 @@ func (g gpuCounters) Read(resource string) (Reading, error) {
 	if resource != Card0 {
 		return Reading{Resource: resource, At: at}, nil
 	}
-	mem, err := readCounters(`\GPU Process Memory(*)\Total Committed`)
+	// Usage is read on the adapter capacity describes (ruling 7, 0.8.1), in
+	// the pool capacity counts: a discrete card's own memory, or everything
+	// an integrated adapter holds. An unread adapter keeps every row, the
+	// figure before the filter.
+	card := card0(true)
+	path := counterTotalCommitted
+	if card.Discrete {
+		path = counterDedicatedUsage
+	}
+	mem, err := readCounters(path)
 	if err != nil {
 		return Reading{}, err
 	}
-	// Usage is read on the adapter capacity describes (ruling 7, 0.8.1).
-	// An unread adapter keeps every row, the figure before the filter.
-	capacity, adapter := card0()
-	mem = onAdapter(mem, adapter)
+	capacity := card.Capacity()
+	mem = onAdapter(mem, card.instance())
 	// The process counter set is the fallback name of a process whose handle
 	// this account cannot open; an elevated process holding the card is still
 	// a holder, and a row under its image name is the truth available.
@@ -214,7 +237,7 @@ func InspectProcess(pid int) (ProcessInfo, error) {
 // handle, which is the evidence identity.SubjectProgram takes at ProofBound
 // for a bound caller and the same evidence the runtime attributes a peer with.
 // A process this account may not open yields two empty strings, and the row
-// keeps its image name instead (CONTRACT.md RES-T1).
+// keeps its image name instead.
 func subject(pid int) (program, account string) {
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
 	if err != nil {

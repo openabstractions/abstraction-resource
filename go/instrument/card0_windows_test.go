@@ -9,9 +9,10 @@ import (
 
 // fakeTwoAdapters replaces the PDH reader and the card:0 read with a machine
 // holding two adapters: card:0, the larger, at LUID 0x0000CB0F, and a second
-// adapter at LUID 0x00004321. The PIDs are far above any this machine issues,
-// so no live process lends them a program.
-func fakeTwoAdapters(t *testing.T, adapter string) {
+// adapter at LUID 0x00004321. read says whether DXGI answered for card:0. The
+// PIDs are far above any this machine issues, so no live process lends them a
+// program.
+func fakeTwoAdapters(t *testing.T, read bool) {
 	t.Helper()
 	const giB = int64(1) << 30
 	rows := map[string][]counter{
@@ -34,11 +35,11 @@ func fakeTwoAdapters(t *testing.T, adapter string) {
 		}
 		return out, nil
 	}
-	card0 = func() (int64, string) {
-		if adapter == "" {
-			return 0, ""
+	card0 = func(bool) adapterRecord {
+		if !read {
+			return adapterRecord{}
 		}
-		return 16 * giB, adapter
+		return adapterRecord{Adapter: Adapter{Shared: 16 * giB}, luid: windows.LUID{LowPart: 0x0000CB0F}}
 	}
 }
 
@@ -47,8 +48,7 @@ func fakeTwoAdapters(t *testing.T, adapter string) {
 // holding only the second adapter, are left out of card:0.
 func TestCard0UsageIsReadOnCard0sAdapter(t *testing.T) {
 	const giB = int64(1) << 30
-	luid := windows.LUID{HighPart: 0, LowPart: 0x0000CB0F}
-	fakeTwoAdapters(t, adapterInstance(luid.HighPart, luid.LowPart))
+	fakeTwoAdapters(t, true)
 	reading, err := GPUCounters().Read(Card0)
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +68,7 @@ func TestCard0UsageIsReadOnCard0sAdapter(t *testing.T) {
 // filter: every adapter's rows, and no capacity.
 func TestCard0UsageWithAnUnreadAdapterKeepsEveryRow(t *testing.T) {
 	const giB = int64(1) << 30
-	fakeTwoAdapters(t, "")
+	fakeTwoAdapters(t, false)
 	reading, err := GPUCounters().Read(Card0)
 	if err != nil {
 		t.Fatal(err)
@@ -84,13 +84,23 @@ func TestLargestAdapterNamesItsLUID(t *testing.T) {
 	descs := []dxgiAdapterDesc1{
 		{DedicatedVideoMemory: 8 << 30, AdapterLuid: windows.LUID{LowPart: 0x4321}},
 		{DedicatedVideoMemory: 4 << 30, SharedSystemMemory: 61 << 30, AdapterLuid: windows.LUID{LowPart: 0xCB0F}},
-		{SharedSystemMemory: 120 << 30, Flags: dxgiAdapterSoftware, AdapterLuid: windows.LUID{LowPart: 0x1}},
 	}
-	bytes, luid, err := largestAdapter(descs)
-	if err != nil || bytes != 65<<30 || luid.LowPart != 0xCB0F {
-		t.Fatalf("largestAdapter = %d, %+v, %v", bytes, luid, err)
+	var records []adapterRecord
+	for _, desc := range descs {
+		record, ok := describeAdapter(desc, nil)
+		if !ok {
+			t.Fatalf("hardware adapter %+v has no record", desc)
+		}
+		records = append(records, record)
 	}
-	if _, _, err := largestAdapter(descs[2:]); !errors.Is(err, errAdapterUnavailable) {
-		t.Fatalf("a software adapter alone answered %v", err)
+	best, err := largestAdapter(records)
+	if err != nil || best.Visible() != 65<<30 || best.luid.LowPart != 0xCB0F {
+		t.Fatalf("largestAdapter = %+v, %v", best, err)
+	}
+	if _, ok := describeAdapter(dxgiAdapterDesc1{SharedSystemMemory: 120 << 30, Flags: dxgiAdapterSoftware}, nil); ok {
+		t.Fatal("a software adapter has a record")
+	}
+	if _, err := largestAdapter(nil); !errors.Is(err, errAdapterUnavailable) {
+		t.Fatalf("no adapter answered %v", err)
 	}
 }

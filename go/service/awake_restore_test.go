@@ -68,7 +68,7 @@ func awaitFixtureWake(t *testing.T, book *Book) {
 	t.Helper()
 	book.mu.Lock()
 	revision := book.wake.revision
-	for book.wake.system.settled < revision || book.wake.display.settled < revision {
+	for book.wake.system.settled < revision {
 		changed := book.nextWakeChange()
 		book.mu.Unlock()
 		receiveRestoredWake(t, changed)
@@ -402,7 +402,7 @@ func TestRestoredWakeNeedsStandingOnEachHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var system, display platformWake
+	var system platformWake
 	effects := make(chan string, 8)
 	wake := func(kind string, counter *platformWake) func(string) (func(), error) {
 		return func(why string) (func(), error) {
@@ -411,7 +411,6 @@ func TestRestoredWakeNeedsStandingOnEachHost(t *testing.T) {
 			return release, err
 		}
 	}
-	options.KeepAwake = wake("display", &display)
 	options.KeepSystemAwake = wake("system", &system)
 	entered := make(chan struct{}, 8)
 	allow := make(chan struct{})
@@ -428,33 +427,28 @@ func TestRestoredWakeNeedsStandingOnEachHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkRequests := func(wantSystem, wantDisplay int) {
+	checkRequests := func(wantSystem int) {
 		t.Helper()
 		taken, released := system.counts()
 		if taken-released != wantSystem {
 			t.Fatalf("system holds = %d, want %d", taken-released, wantSystem)
 		}
-		taken, released = display.counts()
-		if taken-released != wantDisplay {
-			t.Fatalf("display holds = %d, want %d", taken-released, wantDisplay)
-		}
 	}
-	checkRequests(0, 0)
+	checkRequests(0)
 	if busy, err := book.WithNoLease(instrument.Card0, func() error { return errors.New("lost saved reservation") }); !busy || err != nil {
 		t.Fatalf("restored capacity: %t, %v", busy, err)
 	}
 	for i := 0; i < 2; i++ {
 		_, stop := serveRestoredWake(t, book, nil)
 		receiveRestoredWake(t, entered)
-		checkRequests(0, 0)
+		checkRequests(0)
 		close(allow)
 		for {
 			receiveRestoredWake(t, effects)
 			book.mu.Lock()
 			systemTook, systemReleased := system.counts()
-			displayTook, displayReleased := display.counts()
 			book.mu.Unlock()
-			if systemTook-systemReleased == 1 && displayTook-displayReleased == 1 {
+			if systemTook-systemReleased == 1 {
 				break
 			}
 		}
@@ -462,9 +456,9 @@ func TestRestoredWakeNeedsStandingOnEachHost(t *testing.T) {
 		if rows := book.Leases(); len(rows) != 3 {
 			t.Fatalf("restored leases: %+v", rows)
 		}
-		checkRequests(1, 1)
+		checkRequests(1)
 		stop()
-		checkRequests(0, 0)
+		checkRequests(0)
 		if id, _, err := book.HoldAwakeChecked(systemOnly, "late connection"); id != "" || !errors.Is(err, errWakeHostStopped) {
 			t.Fatalf("late hold: %q, %v", id, err)
 		}
@@ -543,8 +537,8 @@ func TestRestoredWakeUnavailablePreservesDeadlineAndRenewCanActivate(t *testing.
 func TestRestoredWakeWithoutStanding(t *testing.T) {
 	var id string
 	options := savedWakeBook(t, func(book *Book) { id = gpuLeases(t, book, restoredWakeOwner) })
-	var system, display platformWake
-	options.KeepSystemAwake, options.KeepAwake = system.keep, display.keep
+	var system platformWake
+	options.KeepSystemAwake = system.keep
 	options.Standing = nil
 	book, err := OpenBook(options)
 	if err != nil {
@@ -561,9 +555,6 @@ func TestRestoredWakeWithoutStanding(t *testing.T) {
 	}
 	if systemTook, _ := system.counts(); systemTook != 0 {
 		t.Fatalf("missing Standing took %d system requests", systemTook)
-	}
-	if displayTook, _ := display.counts(); displayTook != 0 {
-		t.Fatalf("missing Standing took %d display requests", displayTook)
 	}
 }
 

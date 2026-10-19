@@ -7,7 +7,7 @@
 
 <main>
 <nav class="site" aria-label="Primary navigation"><a class="name" href="index.html">OpenAbstractions</a>
-<a href="adopt.html">Adopt</a><a href="cases.html">Cases</a><span class="nav-devs-label">for developers</span><a href="reference.html">Reference</a><a href="coverage.html">Coverage</a><a href="catalogue.html">Catalogue</a><a href="https://github.com/openabstractions">GitHub</a></nav>
+<a href="adopt.html">Adopt</a><a href="cases.html">Cases</a><a href="whats-new.html">What's new</a><span class="nav-devs-label">for developers</span><a href="reference.html">Reference</a><a href="coverage.html">Coverage</a><a href="catalogue.html">Catalogue</a><a href="https://github.com/openabstractions">GitHub</a></nav>
 
 
 <h1>Schema</h1>
@@ -32,7 +32,7 @@
 </ul>
 <p>Service result postcondition: <code>state</code> is present exactly when <code>outcome</code> is <code>ok</code>. Clients validate before return; dispatchers validate before reply. Standalone record codecs remain structural.</p>
 <h2 id="service-Leases">Service <a href="https://openabstractions.github.io/reference.html#concept-resource.leases"><code>Leases</code></a> <span class="tag">[DEF-S1]</span></h2>
-<p><a href="https://openabstractions.github.io/reference.html#concept-resource.leases">Leases</a> on a scarce resource, asked back on demand. An app running OA&#39;s integration holds leases; memory no lease covers is foreign, measured and never asked to yield. Every ask, yield and refusal is a record with the asker, the holder, the amount and the time. Version 1 kills nothing and boosts nothing.</p>
+<p><a href="https://openabstractions.github.io/reference.html#concept-resource.leases">Leases</a> on a scarce resource, asked back on demand. An application running OA&#39;s integration holds leases; memory no lease covers is foreign, measured and never asked to yield. Every yield request, yield and refusal is a record with the asker, the holder, the amount and the time. Version 1 kills nothing and boosts nothing.</p>
 <p>Wire identity: <code>abstraction.resource/leases@1</code></p>
 <p>Handler error codes, declared by <code>resource_error_codes</code>: <code>internal</code>, <code>invalid_request</code>, <code>caller_refused</code>, <code>unknown_resource</code>, <code>policy_unavailable</code>, <code>forbidden</code>. Generated bindings name each as a ServiceErrorCode member beside the dispatcher's own codes.</p>
 <p>Multiple services share this namespace. Generated ServiceName (Go) and service_name (C++/Python) validate the request envelope and version before returning its service identity for routing. Go ServiceMethod returns the service and method routing pair through the same strict decoder, exposing no arguments. The selected generated dispatcher validates the method and typed arguments; these selectors do not authorize callers or establish a handler outcome.</p>
@@ -46,7 +46,7 @@
 <li>Argument 4: <code>i64</code> <code>wait_ms</code> (required; range 0..120000; refusal <code>bad_value</code>, including zero/false/empty)</li>
 </ul>
 <p>Service result postcondition: <code>lease</code> is present exactly when <code>outcome</code> is <code>acquired</code>. Clients validate before return; dispatchers validate before reply. Standalone record codecs remain structural.</p>
-<p>Ask to reserve amount bytes for admission of the bound caller, waiting up to wait_ms (0..120000) for holders to yield. The reservation is not a physical usage quota. Order: the rights decision for abstraction.resource/hold on resource (not_permitted, or unavailable when the decision point cannot answer), then the table (insufficient when capacity is known and amount exceeds it), then holders are asked in the service&#39;s order and the result is acquired or holders_refused. Nothing is killed.</p>
+<p>Reserve amount bytes for admission of the bound caller, waiting up to wait_ms (0..120000) for holders to yield. The reservation is not a physical usage quota. Order: the rights decision for abstraction.resource/hold on resource (not_permitted, or unavailable when the decision point cannot answer), then the table (insufficient when capacity is known and amount exceeds it), then holders are asked in the service&#39;s order and the result is acquired or holders_refused. Nothing is killed.</p>
 <h3><code>Acquire</code></h3><p><code>request-response</code> <code>AcquireResult</code></p><ul>
 <li>Argument 1: <code>string</code> <code>resource</code> (required, including zero/false/empty)</li>
 <li>Argument 2: <code>i64</code> <code>amount</code> (required, including zero/false/empty)</li>

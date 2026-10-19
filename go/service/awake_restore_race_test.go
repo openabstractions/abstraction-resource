@@ -87,7 +87,7 @@ func TestRestoredWakeSuccessorDiscardsOldRefusal(t *testing.T) {
 }
 
 func TestRestoredWakeCloseSealsBetweenPlatformStarts(t *testing.T) {
-	var system, display platformWake
+	var system platformWake
 	var armed atomic.Bool
 	entered, proceed := make(chan struct{}), make(chan struct{})
 	serving := make(chan struct{})
@@ -114,12 +114,6 @@ func TestRestoredWakeCloseSealsBetweenPlatformStarts(t *testing.T) {
 			case <-t.Context().Done():
 				return nil, t.Context().Err()
 			}
-		},
-		KeepAwake: func(why string) (func(), error) {
-			if !armed.Load() {
-				return nil, beforeAdmission
-			}
-			return display.keep(why)
 		},
 	})
 	if result := book.Acquire(t.Context(), restoredWakeOwner, &identity.Peer{}, instrument.Card0, gib, 0); result.Outcome != wire.AcquireOutcomeAcquired {
@@ -187,19 +181,15 @@ func TestRestoredWakeCloseSealsBetweenPlatformStarts(t *testing.T) {
 	if took, released := system.counts(); took != 1 || released != 1 {
 		t.Fatalf("in-flight system request: took %d, released %d", took, released)
 	}
-	if took, _ := display.counts(); took != 0 {
-		t.Fatalf("display setter started after the close seal %d time(s)", took)
-	}
 }
 
 func TestRestoredWakeSuccessorChecksGrantsMadeWhileStopped(t *testing.T) {
 	type renewalKey struct{}
-	var system, display platformWake
+	var system platformWake
 	var afterStop atomic.Bool
 	lookups := make(chan struct{}, 8)
 	book := cardBook(t, card(120*gib), BookOptions{
 		KeepSystemAwake: system.keep,
-		KeepAwake:       display.keep,
 		Standing: func(ctx context.Context, who Subject, _, _ string) error {
 			if ctx.Value(renewalKey{}) == true && who == restoredWakeOwner {
 				return nil
@@ -237,11 +227,8 @@ func TestRestoredWakeSuccessorChecksGrantsMadeWhileStopped(t *testing.T) {
 		}
 	}
 	awaitFixtureWake(t, book)
-	if took, _ := system.counts(); took != 0 {
-		t.Fatalf("unchecked lease granted during stop took %d system requests", took)
-	}
-	if took, released := display.counts(); took != 2 || released != 1 {
-		t.Fatalf("separately approved display pair: took %d, released %d", took, released)
+	if took, released := system.counts(); took != 2 || released != 1 {
+		t.Fatalf("separately approved wake lease: took %d, released %d", took, released)
 	}
 	stopSuccessor()
 }
