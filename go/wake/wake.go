@@ -39,6 +39,9 @@ func runtimeLeases() (*res.Client, error) {
 // ErrNotPermitted is the refusal of a program that may not keep the machine awake.
 var ErrNotPermitted = errors.New("not permitted to keep the machine awake")
 
+// ErrRefused is a resource service's answer that holds no lease.
+var ErrRefused = errors.New("the resource service holds no awake lease")
+
 // labeler is a lease client that labels a lease for the person.
 type labeler interface {
 	LabelContext(context.Context, string, string) (res.LeaseChange, error)
@@ -89,7 +92,7 @@ func (h Holder) HoldContext(ctx context.Context, who, why string) (*lease, error
 		return nil, fmt.Errorf("wake for %s: %w", why, ErrNotPermitted)
 	}
 	if result.Outcome != res.AcquireOutcomeAcquired || result.Lease == nil || result.Lease.ID == "" {
-		return nil, fmt.Errorf("wake for %s: %s", why, result.Outcome)
+		return nil, fmt.Errorf("wake for %s: %w: %s", why, ErrRefused, result.Outcome)
 	}
 	if l, ok := c.(labeler); ok && (who != "" || why != "") {
 		// The label is display data: a lease it could not label stays held.
@@ -132,9 +135,8 @@ func (l *lease) Release() error {
 func (l *lease) follow(ctx context.Context, renewBy string) {
 	defer close(l.done)
 	defer func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), listen.DefaultFrameTimeout)
-		defer cancel()
-		_, l.err = l.client.ReleaseContext(cleanup, l.id)
+		// The release ends at its reply or the connection's close (IPC-D1).
+		_, l.err = l.client.ReleaseContext(context.Background(), l.id)
 	}()
 	for {
 		until, err := time.Parse(time.RFC3339Nano, renewBy)

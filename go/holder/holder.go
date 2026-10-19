@@ -1373,25 +1373,47 @@ func (h *Holder) unloadIdle(name, why string, wait bool) (unloaded, busy bool) {
 // calls end. It answers the components it unloaded now.
 func (h *Holder) YieldIdle(why string) []string { return h.YieldIdleWhile(why, nil) }
 
+// YieldQuiet unloads every resident component that no call runs on or
+// waits for, and marks nothing for later. A component in use, one whose
+// load is under way included, stays loaded after its calls end. It answers
+// the components it unloaded.
+func (h *Holder) YieldQuiet(why string) []string {
+	var out []string
+	for _, name := range h.names() {
+		if unloaded, _ := h.UnloadIdle(name, why); unloaded {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 // YieldIdleWhile is YieldIdle for a need that can pass: a component in use
 // is unloaded when its calls end only if still reports the need standing
 // then. A nil still never passes.
 func (h *Holder) YieldIdleWhile(why string, still func() bool) []string {
 	var out []string
 	for _, name := range h.names() {
-		unloaded, busy := h.UnloadIdle(name, why)
-		if unloaded {
+		if h.UnloadIdleWhile(name, why, still) {
 			out = append(out, name)
-		}
-		if busy {
-			h.mu.Lock()
-			kept := slices.DeleteFunc(h.needs[name], func(n *need) bool { return n.why == why })
-			h.needs[name] = append(kept, &need{why: why, still: still})
-			h.mu.Unlock()
-			h.rearmKeep()
 		}
 	}
 	return out
+}
+
+// UnloadIdleWhile is YieldIdleWhile for one component: it unloads name now
+// when no call uses it, and otherwise keeps the need, so name is unloaded
+// when its calls end if still then reports the need standing. A nil still
+// never passes. It answers whether name was unloaded now.
+func (h *Holder) UnloadIdleWhile(name, why string, still func() bool) bool {
+	unloaded, busy := h.UnloadIdle(name, why)
+	if busy {
+		h.mu.Lock()
+		kept := slices.DeleteFunc(h.needs[name], func(n *need) bool { return n.why == why })
+		h.needs[name] = append(kept, &need{why: why, still: still})
+		h.mu.Unlock()
+		h.rearmKeep()
+	}
+	return unloaded
 }
 
 // applyNeed unloads name for the need it keeps, once no call uses it. It

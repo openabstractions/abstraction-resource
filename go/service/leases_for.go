@@ -71,7 +71,8 @@ func (r *leaseReceiver) AcquireFor(subject rights.Subject, resource string, amou
 	if !r.waiting.take(recordCall, who) {
 		return wire.AcquireResult{Outcome: wire.AcquireOutcomeUnavailable, Asked: []wire.YieldRecord{}}, nil
 	}
-	ctx := r.call.WaitContext()
+	// The standing decision sees the runner that acquires for the owner.
+	ctx := WithCallerPeer(r.call.WaitContext(), peer)
 	return r.book.acquireFor(ctx, who, caller, process, resource, amount, waitMs), nil
 }
 

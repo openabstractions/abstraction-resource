@@ -18,7 +18,7 @@ namespace abstraction::resource::client {
 // measures nothing itself.
 class TableClient {
 public:
-    explicit TableClient(std::string endpoint) : transport_(std::move(endpoint), ipc::kDefaultCallBudgetMs, ipc::kDefaultMaxFrame) {}
+    explicit TableClient(std::string endpoint) : transport_(std::move(endpoint), ipc::kNoCallLimit, ipc::kDefaultMaxFrame) {}
     // Explicit operation scope; copies retain the same absolute deadline.
     TableClient(std::string endpoint, ipc::Deadline deadline) : transport_(std::move(endpoint), deadline, ipc::kDefaultMaxFrame) {}
     TableClient with_server_expectation(std::optional<ipc::ServerExpectation> server) const {
@@ -53,7 +53,7 @@ private:
 // covers is foreign and never asked to yield. Version 1 kills nothing.
 class LeasesClient {
 public:
-    explicit LeasesClient(std::string endpoint) : transport_(std::move(endpoint), ipc::kDefaultCallBudgetMs, ipc::kDefaultMaxFrame) {}
+    explicit LeasesClient(std::string endpoint) : transport_(std::move(endpoint), ipc::kNoCallLimit, ipc::kDefaultMaxFrame) {}
     LeasesClient(std::string endpoint, ipc::Deadline deadline) : transport_(std::move(endpoint), deadline, ipc::kDefaultMaxFrame) {}
     LeasesClient with_server_expectation(std::optional<ipc::ServerExpectation> server) const {
         auto copy = *this; copy.transport_ = transport_.with_server_expectation(std::move(server)); return copy;

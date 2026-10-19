@@ -31,9 +31,7 @@ const ResourceAwake = "awake"
 // wait for holders to yield. It returns the typed outcome and every holder the
 // service asked, whatever the outcome.
 func (c *Client) Acquire(resource string, amount int64, wait time.Duration) (AcquireResult, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), wait+listen.DefaultFrameTimeout)
-	defer cancel()
-	return c.AcquireContext(ctx, resource, amount, wait)
+	return c.AcquireContext(context.Background(), resource, amount, wait)
 }
 
 // AcquireContext uses ctx only for this operation. ctx must outlast wait.
@@ -41,7 +39,7 @@ func (c *Client) AcquireContext(ctx context.Context, resource string, amount int
 	if err := ctx.Err(); err != nil {
 		return AcquireResult{}, err
 	}
-	return c.leases(ctx, wait+listen.DefaultFrameTimeout).Acquire(resource, amount, wait.Milliseconds())
+	return c.leases(ctx, wait).Acquire(resource, amount, wait.Milliseconds())
 }
 
 // AcquireRequestContext lets this subject observe its pending acquire using
@@ -84,12 +82,6 @@ func (c *Client) AcquireWatched(ctx context.Context, resource string, amount int
 		return AcquireResult{}, err
 	}
 	request := "acquire-" + hex.EncodeToString(raw[:])
-	if _, ok := ctx.Deadline(); !ok {
-		// Acquire's own budget: the wait and one frame.
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, wait+listen.DefaultFrameTimeout)
-		defer cancel()
-	}
 	observe, stop := context.WithCancel(ctx)
 	var mu sync.Mutex
 	last := ""
@@ -121,7 +113,7 @@ func (c *Client) followPending(ctx context.Context, request string, wait time.Du
 	for revision := int64(1); ctx.Err() == nil; {
 		// The frame's budget covers the observation's own wait; an older
 		// runtime's unknown_method error ends the following.
-		reading, err := c.leases(ctx, wait+listen.DefaultFrameTimeout).ObservePending(request, revision, wait.Milliseconds())
+		reading, err := c.leases(ctx, wait).ObservePending(request, revision, wait.Milliseconds())
 		if err != nil || ctx.Err() != nil || reading.Outcome != wire.PendingOutcomeWaiting {
 			return
 		}
@@ -154,7 +146,7 @@ func (c *Client) AcquireForContext(ctx context.Context, subject rights.Subject, 
 	if err := ctx.Err(); err != nil {
 		return AcquireResult{}, err
 	}
-	return c.leases(ctx, wait+listen.DefaultFrameTimeout).AcquireFor(subject, resource, amount, wait.Milliseconds())
+	return c.leases(ctx, wait).AcquireFor(subject, resource, amount, wait.Milliseconds())
 }
 
 // AcquireFree asks for amount bytes of resource for this program only from
@@ -169,7 +161,7 @@ func (c *Client) AcquireFreeContext(ctx context.Context, resource string, amount
 	if err := ctx.Err(); err != nil {
 		return AcquireFreeResult{}, err
 	}
-	return c.leases(ctx, listen.DefaultFrameTimeout).AcquireFree(resource, amount)
+	return c.leases(ctx, 0).AcquireFree(resource, amount)
 }
 
 // Renew extends this program's own lease.
@@ -301,7 +293,7 @@ func (c *Client) Observe(ctx context.Context, cursor string, wait time.Duration)
 	if wait == ObserveWait && c.initErr == nil {
 		reply, err = c.observeParked(ctx, cursor, wait)
 	} else {
-		reply, err = c.leases(ctx, wait+listen.DefaultFrameTimeout).Observe(cursor, wait.Milliseconds())
+		reply, err = c.leases(ctx, wait).Observe(cursor, wait.Milliseconds())
 	}
 	if err != nil {
 		return YieldPage{}, err
@@ -360,7 +352,7 @@ func (c *Client) YieldBorrowers(ctx context.Context, holding, reason string) (Gr
 // keeps no session answers the same Observe on an ordinary call.
 func (c *Client) observeParked(ctx context.Context, cursor string, wait time.Duration) (wire.ObserveResult, error) {
 	transport := c.transport
-	transport.Timeout = max(transport.Timeout, wait+listen.DefaultFrameTimeout)
+	transport = transport.WithWait(wait)
 	session, err := transport.OpenSession(ctx)
 	if errors.Is(err, listen.ErrNoSession) || errors.Is(err, listen.ErrServerUntrusted) {
 		return c.leaseBinding(ctx, transport).Observe(cursor, wait.Milliseconds())
@@ -374,12 +366,10 @@ func (c *Client) observeParked(ctx context.Context, cursor string, wait time.Dur
 
 // leases binds one lease call, widening the transport's own waiting limit to
 // the wait the call was given.
-func (c *Client) leases(ctx context.Context, budget time.Duration) *wire.LeasesClient {
-	transport := c.transport
-	if budget > transport.Timeout {
-		transport.Timeout = budget
-	}
-	return c.leaseBinding(ctx, transport)
+// leases binds one call. A caller's time limit gains the call's own wait; a
+// client without a limit adds none (IPC-D1).
+func (c *Client) leases(ctx context.Context, wait time.Duration) *wire.LeasesClient {
+	return c.leaseBinding(ctx, c.transport.WithWait(wait))
 }
 
 func (c *Client) leaseBinding(ctx context.Context, transport listen.FrameClient) *wire.LeasesClient {

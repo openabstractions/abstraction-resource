@@ -285,15 +285,7 @@ func (h *Host) Serve(ctx context.Context) error {
 			defer h.workers.Done()
 			defer release()
 			defer conn.Close()
-			budget := tableCallBudget
-			if book != nil {
-				// Acquire may wait up to wait_ms for holders to yield and
-				// Observe up to its own bound; a call deadline shorter than
-				// the wait the contract allows would end the arbitration it
-				// was waiting for.
-				budget = MaxAcquireWait + tableCallBudget
-			}
-			requestCtx, cancel := context.WithTimeout(h.ctx, budget)
+			requestCtx, cancel := context.WithCancel(h.ctx)
 			defer cancel()
 			call, err := listen.ReceiveFramed(requestCtx, conn, Bound, 1<<20)
 			if call != nil {

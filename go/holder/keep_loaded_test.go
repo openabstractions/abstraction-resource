@@ -204,3 +204,41 @@ func TestGPUResetHearsOneStopPerModel(t *testing.T) {
 		t.Fatalf("stops heard %v", got)
 	}
 }
+
+// A model whose load is under way when a load-time pressure check frees the
+// quiet residents stays loaded after its call ends: the check marks nothing
+// for later (provider MODELHOST-H8). A model that holds the level up by
+// itself is then never reloaded for every answer.
+func TestYieldQuietLeavesALoadingResidentLoaded(t *testing.T) {
+	var h *Holder
+	freed := make(chan []string, 1)
+	h, err := New(Options{Leases: &testLeases{}, Resource: "card:0", KeepLoaded: true,
+		Admit: func(context.Context, string) error {
+			select {
+			case freed <- h.YieldQuiet("memory pressure"):
+			default:
+			}
+			return nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat := &testOwned{alive: true, stop: true}
+	end, err := h.Begin(context.Background(), "chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Ensure(context.Background(), "chat", prepare(chat)); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-freed; len(got) != 0 {
+		t.Fatalf("the loading model was freed: %v", got)
+	}
+	end()
+	h.mu.Lock()
+	needs := len(h.needs["chat"])
+	h.mu.Unlock()
+	if needs != 0 || !chat.Alive() {
+		t.Fatalf("after its call: needs %d, alive %t", needs, chat.Alive())
+	}
+}

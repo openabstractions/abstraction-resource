@@ -27,11 +27,19 @@ type openUnload struct {
 	raised chan struct{}
 }
 
+// KeptHolding is one holding an unload left to the person's keep switch:
+// the program the person keeps and the bytes the holding has.
+type KeptHolding struct {
+	Program string
+	Amount  int64
+}
+
 // AskUnload asks every live lease match selects to yield, as an Acquire
 // asks a holder, in who's name. person is the person's unload:
 // it passes the person's keep switch and its holder holds back new calls
 // until the stop. Any other caller's skips a holding whose holder or
-// borrower the person keeps, and kept names those programs. A lent
+// borrower the person keeps, and kept names those programs with the bytes
+// each kept holding has. A lent
 // holding's borrowers are asked first; the holding is asked once each of
 // them yielded. A holding with an unload already open joins it and reads
 // its end. The stronger cause wins: the person's unload raises an app's
@@ -39,9 +47,21 @@ type openUnload struct {
 // app's never weakens the person's. asked counts the holdings asked; done
 // receives the end once every request is answered. The requests stand
 // until answered or the serving Host stops, whatever the asker's own wait,
-// and the Host joins them at stop.
-// ctx bounds the keep-switch reads when no Host serves the Book.
-func (b *Book) AskUnload(ctx context.Context, who Subject, person bool, match func(program, label string) bool) (asked int, kept []string, done <-chan Unloaded) {
+// and the Host joins them at stop. ctx bounds the keep-switch reads when no
+// Host serves the Book.
+func (b *Book) AskUnload(ctx context.Context, who Subject, person bool, match func(program, label string) bool) (asked int, kept []KeptHolding, done <-chan Unloaded) {
+	return b.askUnload(ctx, who, person, match, nil)
+}
+
+// AskUnloadAsShown is the person's AskUnload of a set the person was shown:
+// it reads the holdings the keep switch covers now and asks only when shown
+// accepts them. Otherwise it asks nothing and kept names what it read, so
+// the person can be shown that.
+func (b *Book) AskUnloadAsShown(ctx context.Context, who Subject, match func(program, label string) bool, shown func(kept []KeptHolding) bool) (asked int, kept []KeptHolding, done <-chan Unloaded) {
+	return b.askUnload(ctx, who, true, match, shown)
+}
+
+func (b *Book) askUnload(ctx context.Context, who Subject, person bool, match func(program, label string) bool, shown func([]KeptHolding) bool) (asked int, kept []KeptHolding, done <-chan Unloaded) {
 	out := make(chan Unloaded, 1)
 	batch := b.beginBorrowerBatch()
 	if batch == nil {
@@ -69,29 +89,39 @@ func (b *Book) AskUnload(ctx context.Context, who Subject, person bool, match fu
 		holdings = append(holdings, holding{live, borrowers})
 	}
 	b.mu.Unlock()
-	stand := ctx
+	// The requests stand past the asker's wait: without a serving Host they
+	// keep ctx's values and drop its end, and only the keep-switch reads end
+	// with ctx.
+	reads, stand := ctx, context.WithoutCancel(ctx)
 	if host != nil {
-		stand = host.ctx
+		reads, stand = host.ctx, host.ctx
 	}
 	// The keep switch is decided outside the Book, for each holder and
 	// borrower a holding would ask.
-	if !person {
+	if !person || shown != nil {
 		asking := holdings[:0]
 		for _, h := range holdings {
 			keeps := ""
 			for _, member := range append([]*record{h.live}, h.borrowers...) {
-				if member.Program != who.Program && b.kept(stand, member.Program) {
+				if member.Program != who.Program && b.kept(reads, member.Program) {
 					keeps = member.Program
 					break
 				}
 			}
 			if keeps != "" {
-				kept = append(kept, keeps)
-				continue
+				kept = append(kept, KeptHolding{Program: keeps, Amount: h.live.Amount})
+				if !person {
+					continue
+				}
 			}
 			asking = append(asking, h)
 		}
 		holdings = asking
+		if shown != nil && !shown(kept) {
+			batch.done(1)
+			out <- Unloaded{}
+			return 0, kept, out
+		}
 	}
 	// Each holding either joins its open unload or opens one, decided now,
 	// so an unload asked while another is open always joins it.

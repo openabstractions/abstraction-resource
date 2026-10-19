@@ -93,7 +93,7 @@ func TestUnloadHonoursTheKeepSwitchForAnAppAndPassesItForThePerson(t *testing.T)
 	book.Label(host, held.Lease.ID, "qwen")
 	model := func(program, label string) bool { return program == host.Program && label == "qwen" }
 	asked, kept, done := book.AskUnload(t.Context(), asker(), false, model)
-	if asked != 0 || len(kept) != 1 || kept[0] != host.Program || len((<-done).Answers) != 0 {
+	if asked != 0 || len(kept) != 1 || kept[0].Program != host.Program || kept[0].Amount != 40*gib || len((<-done).Answers) != 0 {
 		t.Fatalf("an app's unload of a kept holder: asked %d, kept %v", asked, kept)
 	}
 	operator := Subject{Program: `C:\Program Files\OpenAbstractions\Abstraction Panel.exe`, Account: host.Account}
