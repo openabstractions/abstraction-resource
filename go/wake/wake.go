@@ -3,6 +3,7 @@ package wake
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/openabstractions/abstraction-facade/go-core/bootstrap"
 	"github.com/openabstractions/abstraction-identity/listen"
@@ -34,6 +35,9 @@ func runtimeLeases() (*res.Client, error) {
 	}
 	return res.NewWithTransport(listen.FrameClient{Endpoint: endpoint}), nil
 }
+
+// ErrNotPermitted is the refusal of a program that may not keep the machine awake.
+var ErrNotPermitted = errors.New("not permitted to keep the machine awake")
 
 // labeler is a lease client that labels a lease for the person.
 type labeler interface {
@@ -80,6 +84,9 @@ func (h Holder) HoldContext(ctx context.Context, who, why string) (*lease, error
 	}
 	if err != nil {
 		return nil, err
+	}
+	if result.Outcome == res.AcquireOutcomeNotPermitted {
+		return nil, fmt.Errorf("wake for %s: %w", why, ErrNotPermitted)
 	}
 	if result.Outcome != res.AcquireOutcomeAcquired || result.Lease == nil || result.Lease.ID == "" {
 		return nil, fmt.Errorf("wake for %s: %s", why, result.Outcome)

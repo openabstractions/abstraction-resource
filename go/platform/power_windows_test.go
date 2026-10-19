@@ -35,15 +35,19 @@ func TestReadCPUTimes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(50 * time.Millisecond)
-	for time.Now().Before(deadline) {
+	if a.Idle <= 0 || a.Busy <= 0 {
+		t.Fatalf("reading %+v", a)
 	}
-	b, err := ReadCPUTimes()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if a.Idle <= 0 || a.Busy <= 0 || b.Self <= a.Self || b.Idle < a.Idle || b.Busy < a.Busy {
-		t.Fatalf("readings %+v then %+v", a, b)
+	// Windows can state a little less idle time than a moment before, so the
+	// test works until every reading has moved forward.
+	b := a
+	for b.Self <= a.Self || b.Idle <= a.Idle || b.Busy <= a.Busy {
+		if t.Context().Err() != nil {
+			t.Fatalf("readings %+v then %+v", a, b)
+		}
+		if b, err = ReadCPUTimes(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	share, ok := b.OthersBusy(a)
 	if !ok || share < 0 || share > 1 {
