@@ -6,4 +6,6 @@ package instrument
 // from the instrument's own capacity and asks holders when it has none.
 func machineMemory() int64 { return 0 }
 
+func machineMemoryAvailable() int64 { return 0 }
+
 func memoryPressure() bool { return false }

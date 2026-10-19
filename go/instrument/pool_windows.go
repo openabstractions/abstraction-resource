@@ -8,7 +8,7 @@ import (
 
 var globalMemoryStatusEx = windows.NewLazySystemDLL("kernel32.dll").NewProc("GlobalMemoryStatusEx")
 
-// memoryStatusEx is MEMORYSTATUSEX. Only ullTotalPhys is read here; the rest
+// memoryStatusEx is MEMORYSTATUSEX. ullTotalPhys and ullAvailPhys are read; the rest
 // of the record is named so the structure's size and layout are the ones the
 // call expects.
 type memoryStatusEx struct {
@@ -33,6 +33,18 @@ func machineMemory() int64 {
 		return 0
 	}
 	return int64(status.totalPhys)
+}
+
+// machineMemoryAvailable reads the physical memory the OS reports available.
+func machineMemoryAvailable() int64 {
+	var status memoryStatusEx
+	status.length = uint32(unsafe.Sizeof(status))
+	//unchecked: the BOOL primary return is checked below; Call's raw GetLastError third field carries no separate information here
+	ok, _, _ := globalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&status)))
+	if ok == 0 || status.availPhys > status.totalPhys {
+		return 0
+	}
+	return int64(status.availPhys)
 }
 
 var (

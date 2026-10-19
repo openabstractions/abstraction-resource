@@ -8,7 +8,14 @@ import (
 )
 
 // machineMemory reads MemTotal, the kernel's own figure for installed memory.
-func machineMemory() int64 {
+func machineMemory() int64 { return memInfo("MemTotal") }
+
+// machineMemoryAvailable reads MemAvailable, the kernel's estimate of memory
+// programs can use without swapping.
+func machineMemoryAvailable() int64 { return memInfo("MemAvailable") }
+
+// memInfo reads one kB line of /proc/meminfo in bytes, 0 when absent.
+func memInfo(name string) int64 {
 	file, err := os.Open("/proc/meminfo")
 	if err != nil {
 		return 0
@@ -17,7 +24,7 @@ func machineMemory() int64 {
 	lines := bufio.NewScanner(file)
 	for lines.Scan() {
 		key, value, found := strings.Cut(lines.Text(), ":")
-		if !found || key != "MemTotal" {
+		if !found || key != name {
 			continue
 		}
 		fields := strings.Fields(value)

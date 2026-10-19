@@ -560,6 +560,8 @@ pub const KNOWN_RESOURCES: [&str; 3] = ["card:0", "memory", "awake"];
 
 pub const RESOURCE_ERROR_CODES: [&str; 6] = ["internal", "invalid_request", "caller_refused", "unknown_resource", "policy_unavailable", "forbidden"];
 
+pub const YIELD_CAUSES: [&str; 2] = ["unload:person", "unload:app"];
+
 /// program and account are the subject as rights names it: an absolute image
 /// path or a package family, and a Windows SID or POSIX uid. amount is bytes.
 /// lease is set when the hold is a lease of lease@1; grant names the rights
@@ -669,7 +671,12 @@ pub struct AcquireFreeResult {
 }
 
 /// A request that this holder give back the named lease of amount bytes of
-/// resource. reason names the program that asked, as rights names it.
+/// resource. reason names the program that asked, as rights names it. An
+/// explicit unload's reason is a word of yield_causes, one space, then that
+/// program: unload:person holds back new admissions until the stop, and
+/// unload:app stops at the first moment no request runs or waits. A second
+/// request for the same lease with unload:person raises an open unload:app, and
+/// the holder applies the strongest open cause (ROUTE-R2).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct YieldRequest {
     pub id: ::std::string::String,

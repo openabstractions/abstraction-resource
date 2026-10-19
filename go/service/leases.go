@@ -32,13 +32,13 @@ import (
 // The rights rules of abstraction.resource/leases@1.
 //
 // ActionHold is decided for the asking program on the resource it asks for,
-// before the table is read (CONTRACT.md RES-L1). ResourceAwake is the wake
+// before the table is read. ResourceAwake is the wake
 // hold's resource, and AwakeRight is the word rights carried for it before the
-// hold became a lease: both name this one decision (RES-A1).
+// hold became a lease: both name this one decision.
 //
 // ActionYield is decided for the service's own program on a lease holder's
 // program, the subject the lease names: the person's switch for whether that
-// app's leases may be asked back (RES-L3). Only an evaluated deny keeps the
+// app's leases may be asked back. Only an evaluated deny keeps the
 // app's memory; no rule asks it as before.
 const (
 	ActionHold    = "abstraction.resource/hold"
@@ -55,7 +55,7 @@ const (
 )
 
 // reasonBusyRequest is the reason word of a holder that refuses a yield
-// while a request still uses its component (RES-L3). legacyBusyReason is the
+// while a request still uses its component. legacyBusyReason is the
 // sentence holders built before 2026-11-26 answer for the same refusal. The
 // book records it as the word, and an asker reads one word from every holder.
 const (
@@ -69,7 +69,7 @@ const (
 	MaxObserveWait = 30000 * time.Millisecond
 )
 
-// DefaultLifetime is how long a lease stands without a renewal (RES-L4). It is
+// DefaultLifetime is how long a lease stands without a renewal. It is
 // four times the slowest unload
 // research/resources/MEASUREMENT-2026-09-22.md timed, so a holder that has
 // just been granted bytes has time to occupy them before it must say it is
@@ -98,7 +98,7 @@ func (s Subject) same(other Subject) bool {
 
 // A HolderPolicy decides whether the leases of one holder program, an
 // absolute image path or a package family as the lease names it, may be
-// asked back (RES-L3). It returns an error only for the person's evaluated
+// asked back. It returns an error only for the person's evaluated
 // deny; wrap ErrPolicyUnavailable when no decision could be obtained, which
 // asks the holder as no rule does.
 type HolderPolicy func(ctx context.Context, program string) error
@@ -125,20 +125,20 @@ type record struct {
 	HolderStart string `json:"holder_start,omitempty"`
 	// watched marks a bound lease whose lifetime is its bound process: the
 	// book waits on that process's exit through a kernel handle and ends
-	// the lease then (RES-L4). Its renew_by is written once, far out, and
+	// the lease then. Its renew_by is written once, far out, and
 	// never moves.
 	watched bool
 	// Label is the holder's own words for what the lease holds, as
 	// app: model (Label). Display only; it carries no authority.
 	Label string `json:"label,omitempty"`
 	// Borrowers are the leases of this holding's group, in the order they
-	// were added: leases that use memory this lease holds (RES-L11). A
+	// were added: leases that use memory this lease holds. A
 	// member leaves when its lease ends; the group ends with this lease.
 	Borrowers []string `json:"borrowers,omitempty"`
 	// held marks a lease whose lifetime is its holder's connection rather
 	// than renew_by: the wake hold, which the rights service keeps on the
 	// holder's own connection and ends when that holder closes, exits or is
-	// killed (CONTRACT.md RES-A1). Such a lease never expires on a clock and
+	// killed. Such a lease never expires on a clock and
 	// is never written to the book, because the connection that owned it did
 	// not survive the restart either.
 	held       bool
@@ -198,7 +198,7 @@ const maxBook = 1 << 20
 // A Book is the lease record of abstraction.resource/leases@1: who holds a
 // grant of a resource, who was asked to give bytes back, and what they
 // answered. It measures nothing itself — the table's instrument does — and it
-// kills nothing (RES-L5).
+// kills nothing.
 type Book struct {
 	table    *Table
 	log      *slog.Logger
@@ -207,10 +207,10 @@ type Book struct {
 	lifetime time.Duration
 	settle   time.Duration
 	inspect  func(int) (instrument.ProcessInfo, error)
-	// watches holds each watched lease's exit source (WATCH-E1), under mu.
+	// watches holds each watched lease's exit source, under mu.
 	watches map[string]*watch.ExitSource
 	// child measures a bound child through a handle on that process where
-	// the instrument's samples carry no process identity (RES-L2); nil
+	// the instrument's samples carry no process identity; nil
 	// where the instrument has no such measurement.
 	child           func(pid int, startID string) (int64, error)
 	keepSystemAwake func(why string) (func(), error)
@@ -228,22 +228,25 @@ type Book struct {
 	yield    HolderPolicy
 	standing SubjectPolicy
 
-	mu             sync.Mutex
-	leases         map[string]*record
-	removals       map[string]chan struct{} // Active removal by exact resource, under mu.
-	leaseCheck     uint64                   // Raised with each Standing check snapshot, under mu.
-	waiting        map[uint64]*question
+	mu         sync.Mutex
+	leases     map[string]*record
+	removals   map[string]chan struct{} // Active removal by exact resource, under mu.
+	leaseCheck uint64                   // Raised with each Standing check snapshot, under mu.
+	waiting    map[uint64]*question
+	// unloads is each lease's open explicit unload, which a later unload
+	// of the lease joins, under mu.
+	unloads        map[string]*openUnload
 	observe        *watch.Gate
 	pending        map[pendingKey]*pendingAcquire
 	pendingObserve *watch.Gate
 	// shortenedRestoredDeadlines is consumed by the first Host under mu.
 	shortenedRestoredDeadlines bool
 	// words is each waiting asker's waiting word, by asker and pool, with
-	// the count of its Acquires still in their ask loop (RES-L8).
+	// the count of its Acquires still in their ask loop.
 	words map[string]*waitingWord
 	// asking counts, per pool and under mu, the plain Acquire calls in
 	// their ask loop. AcquireFree reads held while any is: bytes their
-	// yields free are theirs (RES-L6).
+	// yields free are theirs.
 	asking map[string]int
 	seq    uint64
 	epoch  string
@@ -260,7 +263,7 @@ type Book struct {
 type BookOptions struct {
 	Table *Table
 	// Log receives every ask, yield and refusal as one INFO record of the
-	// book's program (RES-L10). Nil records nothing. A serving Host joins
+	// book's program. Nil records nothing. A serving Host joins
 	// pending writes at stop. Lease checks, expiry, Release, refused Renew and
 	// refusing Answer can return while their records are still waiting.
 	Log *slog.Logger
@@ -268,11 +271,11 @@ type BookOptions struct {
 	// path keeps them in memory only.
 	Path string
 	// Hold decides ActionHold for the asking caller. Without it every
-	// acquire reads unavailable (RES-L1). One acquire may repeat the same
+	// acquire reads unavailable. One acquire may repeat the same
 	// decision after a lease check or removal. Hold must not ask the person.
 	Hold Policy
 	// Yield decides ActionYield for the service's own program on a lease
-	// holder's program, the person's switch for that app's leases (RES-L3).
+	// holder's program, the person's switch for that app's leases.
 	// Nil asks every holder.
 	Yield HolderPolicy
 	// Lifetime is how long a lease stands without a renewal; zero is
@@ -291,13 +294,13 @@ type BookOptions struct {
 	ChildUsage func(pid int, startID string) (int64, error)
 	// KeepSystemAwake takes the platform's system-required wake request and
 	// returns its release. The book holds one request while any lease of
-	// resource awake lives, and releases it when the last ends (RES-A1).
+	// resource awake lives, and releases it when the last ends.
 	KeepSystemAwake func(why string) (release func(), err error)
 	// Standing decides ActionHold again for a live lease's holder, by the
 	// subject the lease names, with no call in flight and asking nobody.
 	// Renew asks it before it extends an acquired lease, and Recheck asks it
-	// for the holder of every acquired lease and ends each lease it refuses
-	// (RES-L7). Without it every decision reads unavailable: Recheck ends
+	// for the holder of every acquired lease and ends each lease it refuses.
+	// Without it every decision reads unavailable: Recheck ends
 	// nothing and Renew leaves renew_by unmoved, so an acquired lease ends
 	// within one lifetime.
 	Standing SubjectPolicy
@@ -316,7 +319,7 @@ func OpenBook(options BookOptions) (*Book, error) {
 		return nil, errors.New("resource leases: nil table")
 	}
 	if options.Hold != nil {
-		// The Hold gate decides resource actions only (RIGHTS-A7).
+		// The Hold gate decides resource actions only.
 		designated, err := gate.For(actionNamespace, options.Hold)
 		if err != nil {
 			return nil, fmt.Errorf("resource leases: %w", err)
@@ -406,9 +409,9 @@ func (r *record) lifeProcess() (int, string, bool) {
 	return r.HolderPID, r.HolderStart, r.HolderPID > 0 && r.HolderStart != ""
 }
 
-// watchLocked makes live's lifetime its bound process's (RES-L4): the book
+// watchLocked makes live's lifetime its bound process's: the book
 // waits on that process's exit and ends the lease then, and renew_by is
-// written once, far out. The exit comes from watch.Exits (WATCH-E1) on the
+// written once, far out. The exit comes from watch.Exits on the
 // held process occurrence. An error, or a platform where Exits declares
 // None, leaves the lease on its clock; instrument.ErrProcessGone is a
 // process that has already exited. The caller holds mu and saves.
@@ -563,7 +566,7 @@ func serial(id string) uint64 {
 }
 
 // Claims is the live leases as rows of the table, so a lease is visible to
-// every reader of who holds the resource, the awake hold included (RES-A1).
+// every reader of who holds the resource, the awake hold included.
 // The row carries the lease id and the rule it sits under; its evidence is
 // claimed, because a grant is what was promised and the instrument measures
 // what is held.
@@ -582,7 +585,7 @@ func (b *Book) Claims() Claims {
 }
 
 // Acquire is the contract's order: the rights decision, then the table, then
-// the holders (CONTRACT.md RES-L1, RES-L2). Nothing is killed and nothing is
+// the holders. Nothing is killed and nothing is
 // allocated on the asker's behalf; the lease is a grant against the table.
 func (b *Book) Acquire(ctx context.Context, who Subject, peer *identity.Peer, resource string, amount, waitMs int64) wire.AcquireResult {
 	return b.acquire(ctx, who, resource, amount, waitMs, func() error { return b.holdDecision(ctx, peer, resource) })
@@ -607,7 +610,7 @@ type arbitration struct {
 }
 
 // keeps reports whether the person keeps live's memory from this asker. An
-// asker's own leases are its own to ask back (RES-L9), so the switch never
+// asker's own leases are its own to ask back, so the switch never
 // keeps them.
 func (b *Book) keeps(run *arbitration, live *record) bool {
 	if run == nil || live.subject().same(run.who) {
@@ -654,7 +657,7 @@ func (b *Book) recordEnd(who Subject, resource string, result wire.AcquireResult
 }
 
 // largestForeign is the program holding the most of resource that no lease
-// covers (RES-T1), other than the asker, and its bytes; "" when the table
+// covers, other than the asker, and its bytes; "" when the table
 // cannot be read or shows no such memory.
 func (b *Book) largestForeign(who Subject, resource string) (program string, amount int64) {
 	state, err := b.table.Holders(resource, false)
@@ -1000,7 +1003,7 @@ func (b *Book) measuredBalanceLocked(resource string, measurement leaseMeasureme
 	return poolBalance(measurement.pool, observed, measurement.credit, granted)
 }
 
-// AcquireFree is the no-yield acquire (CONTRACT.md RES-L6): Acquire's
+// AcquireFree is the no-yield acquire: Acquire's
 // rights decision and table read, then one grant decision under the lock.
 // It verifies the decision and measurement and counts current leases in
 // that step. It never asks a holder, and replies held during removal.
@@ -1058,7 +1061,7 @@ func (b *Book) finishAcquireFree(who Subject, resource string, amount int64, lea
 }
 
 // holdDecision asks the configured policy for ActionHold on the resource. A
-// book without one, and a caller with no peer, read unavailable (RES-L1).
+// book without one, and a caller with no peer, read unavailable.
 func (b *Book) holdDecision(ctx context.Context, peer *identity.Peer, resource string) error {
 	return b.hold.Check(ctx, peer, ActionHold, resource)
 }
@@ -1066,7 +1069,7 @@ func (b *Book) holdDecision(ctx context.Context, peer *identity.Peer, resource s
 // kept reports whether the person keeps program's memory: ActionYield on
 // that program, decided for the service's own program, read an evaluated
 // deny. No rule, no policy and a decision that cannot be obtained all ask
-// the holder (RES-L3).
+// the holder.
 func (b *Book) kept(ctx context.Context, program string) bool {
 	if b.yield == nil || program == "" {
 		return false
@@ -1076,7 +1079,7 @@ func (b *Book) kept(ctx context.Context, program string) bool {
 }
 
 // samePool reports whether two resources spend one pool, so a lease on one is
-// counted against a request for the other (CONTRACT.md RES-L2).
+// counted against a request for the other.
 func (b *Book) samePool(a, c string) bool {
 	return a == c || b.table.poolOf(a) == b.table.poolOf(c)
 }
@@ -1109,7 +1112,7 @@ func poolBalance(pool int64, observed bool, a attribution, granted map[Subject]i
 // owners names, for each sample in order, the subject its bytes are credited
 // to. A bound child measured through its own handle is credited through that
 // measurement; its PID-only row names the lease's subject as owner and adds
-// nothing to measured (RES-T1).
+// nothing to measured.
 type attribution struct {
 	held     int64
 	measured map[Subject]int64
@@ -1144,7 +1147,7 @@ func (basis leaseCreditBasis) borrowed() map[string]int64 {
 	borrowed := map[string]int64{}
 	for _, group := range basis.groups {
 		// A device holding is charged in full until its import is confirmed,
-		// which the book cannot observe (RES-L13).
+		// which the book cannot observe.
 		if strings.HasPrefix(group[0].resource, instrument.CardPrefix) {
 			continue
 		}
@@ -1190,7 +1193,7 @@ func (b *Book) attributeCredit(leases map[string]leaseCreditFact, borrowed map[s
 	// children are the bound children measured through their own handle,
 	// by PID: the instrument's PID-only row for that PID is charged as it
 	// stands and credits nobody, and the handle's figure is credited to
-	// the lease's subject once (RES-L2).
+	// the lease's subject once.
 	children := map[int]int64{}
 	// childOwners is the lease subject of each child in children.
 	childOwners := map[int]Subject{}
@@ -1201,7 +1204,7 @@ func (b *Book) attributeCredit(leases map[string]leaseCreditFact, borrowed map[s
 	// pool it borrows from. Where the instrument counts an import in the
 	// importer's figure too, the bound process of a borrower is charged and
 	// credited that much less, floored at zero: the holding's owner already
-	// carries those bytes (RES-L13).
+	// carries those bytes.
 	if !b.table.attributesImports() {
 		borrowed = nil
 	}
@@ -1221,7 +1224,7 @@ func (b *Book) attributeCredit(leases map[string]leaseCreditFact, borrowed map[s
 	}
 	// rowOwners are engine processes whose handle measurement failed: their
 	// PID-only rows credit the lease's subject, so the lease and the row
-	// are charged as the larger of the two (RES-L2).
+	// are charged as the larger of the two.
 	rowOwners := map[int]Subject{}
 	for _, live := range engines {
 		for _, p := range b.engineProcesses(live, samples) {
@@ -1260,7 +1263,7 @@ func (b *Book) attributeCredit(leases map[string]leaseCreditFact, borrowed map[s
 	}
 	for pid, used := range children {
 		// The global charge is the larger of the two figures, less what a
-		// borrower imported from a holding (RES-L13).
+		// borrower imported from a holding.
 		held += max(0, max(used, rows[pid])-discount[pid]) - rows[pid]
 	}
 	for pid := range rowOwners {
@@ -1349,7 +1352,7 @@ type engineProcess struct {
 // inside the engine's folder (engineFolder). A venv launcher is the bound
 // process of a Python engine and the interpreter it starts holds the
 // memory; without the child, that memory was charged as foreign use beside
-// the lease's full reservation (RES-L2). Only one level is followed.
+// the lease's full reservation. Only one level is followed.
 func (b *Book) engineProcesses(live leaseCreditFact, samples []instrument.Sample) []engineProcess {
 	bound, err := b.inspect(live.pid)
 	if err != nil || bound.PID != live.pid || bound.StartID != live.start || bound.Account != live.who.Account {
@@ -1559,8 +1562,8 @@ func sameCreditProcess(a, c instrument.ProcessInfo) bool {
 }
 
 // ask puts the yield requests of one Acquire, in the contract's order: the
-// leases on this resource in the order their grants say, then it stops
-// (RES-L2). It returns every ask it made, whatever each answered.
+// leases on this resource in the order their grants say, then it stops.
+// It returns every ask it made, whatever each answered.
 func (b *Book) ask(call *leaseAdmission, deadline time.Time, run *arbitration) ([]wire.YieldRecord, int64, leasePermission) {
 	asked := []wire.YieldRecord{}
 	issued := map[string]bool{}
@@ -1665,7 +1668,7 @@ func (b *Book) measured(resource, _ string) int64 {
 // happens within one poll of the engine's own answer.
 func (b *Book) settled(ctx context.Context, host *Host, resource string, before int64, deadline time.Time) int64 {
 	bound := b.now().Add(b.settle)
-	if bound.After(deadline) {
+	if !deadline.IsZero() && bound.After(deadline) {
 		bound = deadline
 	}
 	for {
@@ -1689,8 +1692,8 @@ func (b *Book) settled(ctx context.Context, host *Host, resource string, before 
 	}
 }
 
-// plan is the eviction a request for amount needs before anybody is asked
-// (RES-L9): the smallest set of live leases on this resource's pool whose
+// plan is the eviction a request for amount needs before anybody is asked:
+// the smallest set of live leases on this resource's pool whose
 // grants cover what is short, the asker's own other leases among them, so
 // a provider swapping one model for another asks its own idle model first.
 // A lease frees at least its grant once its holder yields: its unoccupied
@@ -1700,7 +1703,7 @@ func (b *Book) settled(ctx context.Context, host *Host, resource string, before 
 //
 // feasible is false when even every lease yielding leaves amount short;
 // short is then how many bytes are missing. A non-nil run leaves out the
-// leases whose memory the person keeps (RES-L3).
+// leases whose memory the person keeps.
 type leasePlan struct {
 	set        []*record
 	kept       []*record
@@ -1901,7 +1904,7 @@ func smallestCover(order []*record, short int64) ([]*record, coverRange) {
 // run's asker; a nil run leaves out none.
 // keptRecords is one refused record for each lease on resource's pool whose
 // memory the person keeps from run's asker: the holder is never asked, and
-// the record says why (RES-L3).
+// the record says why.
 func (b *Book) keptRecords(run *arbitration, kept []*record) []wire.YieldRecord {
 	var out []wire.YieldRecord
 	for _, live := range kept {
@@ -1950,8 +1953,7 @@ func orderLeases(out []*record) {
 }
 
 // askLease puts one yield request to a holder that implements the contract and
-// waits for its answer. A holder that never observes is recorded unanswered
-// (RES-L3).
+// waits for its answer. A holder that never observes is recorded unanswered.
 func (b *Book) askLease(ctx context.Context, who Subject, live *record, resource string, deadline time.Time, run *arbitration) wire.YieldRecord {
 	if run == nil || run.pending == nil {
 		return b.awaitAnswer(ctx, b.pose(who, live, resource, nil, nil), deadline, run)
@@ -1979,6 +1981,12 @@ type posed struct {
 // pose puts one yield request to live's holder; from its return the
 // request is in the page Observe reads.
 func (b *Book) pose(who Subject, live *record, resource string, pending *pendingAcquire, host *Host) posed {
+	return b.poseFor(who, live, resource, pending, host, who.Program)
+}
+
+// poseFor is pose with the request's reason: the asker's program, or the
+// cause an explicit unload names.
+func (b *Book) poseFor(who Subject, live *record, resource string, pending *pendingAcquire, host *Host, reason string) posed {
 	began := b.now()
 	b.mu.Lock()
 	label := live.Label
@@ -1987,6 +1995,7 @@ func (b *Book) pose(who Subject, live *record, resource string, pending *pending
 	b.noteWaiting(who, resource, live.subject())
 	b.mu.Lock()
 	question := b.poseLocked(who, live, resource, pending, host, began, label, before)
+	question.q.request.Reason = reason
 	b.mu.Unlock()
 	b.observe.Advance()
 	return question
@@ -2005,7 +2014,7 @@ func (b *Book) poseLocked(who Subject, live *record, resource string, pending *p
 }
 
 // awaitAnswer waits for the answer to a posed request until deadline,
-// confirms a yield against the instrument and records it (RES-L3).
+// confirms a yield against the instrument and records it.
 func (b *Book) awaitAnswer(ctx context.Context, asked posed, deadline time.Time, run *arbitration) wire.YieldRecord {
 	who, live, resource, q, began, label, before := asked.who, asked.live, asked.resource, asked.q, asked.began, asked.label, asked.before
 	defer func() {
@@ -2020,16 +2029,17 @@ func (b *Book) awaitAnswer(ctx context.Context, asked posed, deadline time.Time,
 			Resource: resource, Amount: freed, Requested: live.Amount, Answer: word, TookMS: took})
 		return wire.YieldRecord{Holder: live.Program, Amount: freed, Answer: word, TookMs: took}
 	}
-	wait := time.Until(deadline)
-	if wait < 0 {
-		wait = 0
+	// A zero deadline stands until the holder answers or ctx ends.
+	var expired <-chan time.Time
+	if !deadline.IsZero() {
+		timer := time.NewTimer(max(time.Until(deadline), 0))
+		defer timer.Stop()
+		expired = timer.C
 	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
 	timedOut := false
 	select {
 	case <-q.done:
-	case <-timer.C:
+	case <-expired:
 		timedOut = true
 	case <-ctx.Done():
 	}
@@ -2073,8 +2083,8 @@ func (b *Book) awaitAnswer(ctx context.Context, asked posed, deadline time.Time,
 
 // endUnansweredSelfBound ends a lease bound to its holder's own process
 // whose yield request stayed unanswered for the asker's whole YieldWait:
-// the holder's silence ends it, as a missed renewal ends a clock lease
-// (RES-L3, RES-L4). Silence is judged as a renewal is: the request stood
+// the holder's silence ends it, as a missed renewal ends a clock lease.
+// Silence is judged as a renewal is: the request stood
 // at least one lease lifetime and the holder's Observe never returned it.
 // An asker's short YieldWait, or a holder that read the request and is
 // still deciding, ends nothing. A holder that refused, or answers later,
@@ -2096,7 +2106,7 @@ func (b *Book) endUnansweredSelfBound(live *record, q *question, began time.Time
 
 // leasedLocked reports whether a live lease of resource exists. A resource
 // with no pool is free to a no-yield acquire only while nothing holds it,
-// and a lease granted since the table was read holds it (RES-L6). The
+// and a lease granted since the table was read holds it. The
 // caller holds the lock.
 func (b *Book) leasedLocked(resource string, now time.Time) bool {
 	for _, live := range b.leases {
@@ -2118,10 +2128,10 @@ func (b *Book) grantLocked(who Subject, resource string, amount int64) wire.Leas
 	return live.lease()
 }
 
-// Renew extends the caller's own lease (RES-L4). An acquired lease, of a card
+// Renew extends the caller's own lease. An acquired lease, of a card
 // or of awake alike, is renewed only while ActionHold on its resource still
-// permits its holder, decided again for each renewal and fail-closed
-// (RES-L7): a refusal ends the lease now. A decision that cannot be obtained
+// permits its holder, decided again for each renewal and fail-closed:
+// a refusal ends the lease now. A decision that cannot be obtained
 // leaves the lease standing with its renew_by unmoved and reports it applied,
 // so one transient outage costs the holder nothing, and the lease ends at
 // that renew_by only when every decision in the lifetime fails. A refused
@@ -2285,7 +2295,7 @@ func (b *Book) bindProcess(ctx context.Context, who Subject, caller identity.Pro
 
 // bindHolder binds the caller's own lease to the caller's own verified
 // process (BindProcess with its own PID): the lease lives as long as that
-// process, as an engine-bound lease lives with its engine (RES-L4). It
+// process, as an engine-bound lease lives with its engine. It
 // credits no usage, and one holder may bind every lease it holds.
 func (b *Book) bindHolder(who Subject, holder instrument.ProcessInfo, id string, recheck func() error) wire.ProcessBindResult {
 	if recheck() != nil {

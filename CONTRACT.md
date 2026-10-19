@@ -706,7 +706,7 @@ Every other attribute names a program or what it holds, which
 whose key ends `.private`, and it reaches only the emitter and the person's
 own log viewer (logging LOG-P12). Another app that holds an
 `application-log@1` rule on the runtime reads the event, its resource and
-its time. Three events are the person's Memory record, and their attributes
+its time. Four events are the person's Memory record, and their attributes
 are these, each named below without its `.private` suffix:
 
 - `resource.label`: `lease`, `holder` (the lease's program) and `label`,
@@ -719,6 +719,11 @@ are these, each named below without its `.private` suffix:
   memory no lease covers, other than the asker), `resource` and `amount`
   (its bytes), written when an `Acquire` ends `insufficient` or
   `holders_refused` while the table shows such memory.
+- `resource.unloaded`: `holder`, `lease` and `label` of the lease that
+  yielded to an explicit unload, `asker` (the program the unload names),
+  `resource`, `amount` (the bytes the instrument confirmed) and the public
+  `cause`, a word of `yield_causes`, one per confirmed yield. It is the
+  Activity line of Free memory (ROUTE-R4).
 
 The record's time is the event's time. An empty attribute is absent.
 `amount` and `took_ms` are always present, and a reader ignores attributes

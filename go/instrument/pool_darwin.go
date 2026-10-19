@@ -13,6 +13,10 @@ func machineMemory() int64 {
 	return int64(bytes)
 }
 
+// machineMemoryAvailable is 0: the kernel's free page count leaves out the
+// file cache it gives back on demand.
+func machineMemoryAvailable() int64 { return 0 }
+
 func memoryPressure() bool {
 	level, err := unix.SysctlUint32("kern.memorystatus_vm_pressure_level")
 	const normal = 1

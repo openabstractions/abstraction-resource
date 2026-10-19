@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,14 +18,13 @@ import (
 
 // The rights rules a caller of this client needs. Hold is decided on the
 // resource asked for; Yield is the service's own rule on a lease holder's
-// program, the person's switch for that app's leases (CONTRACT.md RES-L1,
-// RES-L3).
+// program, the person's switch for that app's leases.
 const (
 	ActionHold  = "abstraction.resource/hold"
 	ActionYield = "abstraction.resource/yield"
 )
 
-// ResourceAwake is the wake hold, a lease like any other (CONTRACT.md RES-A1).
+// ResourceAwake is the wake hold, a lease like any other.
 const ResourceAwake = "awake"
 
 // Acquire asks for amount bytes of resource for this program, waiting up to
@@ -64,13 +65,13 @@ func (c *Client) AcquireRequestContext(ctx context.Context, request, resource st
 	return reply, err
 }
 
-// maxObserveWait is ObservePending's largest wait_ms (RES-L8).
+// maxObserveWait is ObservePending's largest wait_ms.
 const maxObserveWait = 30 * time.Second
 
 // AcquireWatched is Acquire under a fresh request key that reports the
 // wait's word as it changes: onWord receives card:held_by:another-app while
 // another app's yield is awaited and "" once the acquire returns, so the
-// word clears with the grant (RES-L8, P-J3a). The word arrives through
+// word clears with the grant. The word arrives through
 // ObservePending's change events, with no polling interval. An older
 // runtime falls back to Acquire and reports no word. onWord runs on one
 // goroutine at a time and before AcquireWatched returns.
@@ -158,7 +159,7 @@ func (c *Client) AcquireForContext(ctx context.Context, subject rights.Subject, 
 
 // AcquireFree asks for amount bytes of resource for this program only from
 // what is free now. It never asks a holder to yield: a resource others hold
-// reads held (CONTRACT.md RES-L6).
+// reads held.
 func (c *Client) AcquireFree(resource string, amount int64) (AcquireFreeResult, error) {
 	return c.AcquireFreeContext(context.Background(), resource, amount)
 }
@@ -248,12 +249,43 @@ func (c *Client) BindProcessContext(ctx context.Context, lease string, pid int) 
 }
 
 // RevokedReason is the reason of a yield request that tells a holder the
-// service ended its lease that lives with a process (RES-L7). The lease is
+// service ended its lease that lives with a process. The lease is
 // already gone; the holder's answer removes the request.
 const RevokedReason = "abstraction.resource/revoked"
 
+// The causes of an explicit unload,
+// the words of resource.thrift yield_causes: ReasonPersonUnload is an
+// operator program's, the person's own click, and holds back new
+// admissions until the stop; ReasonAppUnload is any other caller's and
+// holds back nothing.
+const (
+	ReasonPersonUnload = "unload:person"
+	ReasonAppUnload    = "unload:app"
+)
+
+// UnloadReason is the reason of an explicit unload's yield request: its
+// cause, one space, then the asker's program as rights names it.
+func UnloadReason(person bool, program string) string {
+	if person {
+		return ReasonPersonUnload + " " + program
+	}
+	return ReasonAppUnload + " " + program
+}
+
+// ParseUnloadReason is the one reader of a yield request's reason. It
+// splits at the first space, since program paths hold spaces. A first
+// word outside yield_causes makes the whole reason a program: an Acquire's
+// yield request, ok false.
+func ParseUnloadReason(reason string) (cause, program string, ok bool) {
+	cause, program, ok = strings.Cut(reason, " ")
+	if !ok || program == "" || !slices.Contains(wire.YieldCauses, cause) {
+		return "", "", false
+	}
+	return cause, program, true
+}
+
 // ObserveWait is the longest wait Observe sends (wait_ms 30000). An Observe
-// with this wait parks on a local service that offers it (IPC-A5): it ends
+// with this wait parks on a local service that offers it: it ends
 // when a yield request arrives or ctx ends, with no wait of its own.
 const ObserveWait = 30 * time.Second
 
@@ -297,8 +329,8 @@ func (c *Client) Answer(ctx context.Context, request string, answer YieldAnswer,
 }
 
 // AddBorrower records that borrowerLease, a lease borrowerProgram holds as
-// rights names it, uses memory this program's own lease holding holds
-// (CONTRACT.md RES-L11). The outcome is in the result.
+// rights names it, uses memory this program's own lease holding holds.
+// The outcome is in the result.
 func (c *Client) AddBorrower(ctx context.Context, holding, borrowerLease, borrowerProgram string) (GroupChangeResult, error) {
 	if err := ctx.Err(); err != nil {
 		return GroupChangeResult{}, err

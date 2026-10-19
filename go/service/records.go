@@ -10,18 +10,20 @@ import (
 
 // An auditRecord is one arbitration event: an ask, a yield, a refusal, or the
 // lease that followed. Every ask carries who asked, who was asked, the
-// resource, the bytes and the time it took (CONTRACT.md RES-L2). The book
-// writes each one as an INFO log record of its own program (RES-L10).
+// resource, the bytes and the time it took. The book
+// writes each one as an INFO log record of its own program.
 //
 // Amount is what the ask actually freed, which the instrument measured;
 // Requested is what the holder had been granted or what the asker asked for.
 // A record with an empty Holder is about the asker alone.
 //
-// Three events are the person's Memory record (CONTRACT.md RES-L10): label
+// Four events are the person's Memory record: label
 // (a holder named what its lease holds), freed (a yield the instrument
 // confirmed, written when the Acquire that caused it ends, with the lease the
 // asker got in AskerLease) and foreign (an Acquire that ended insufficient or
-// holders_refused while the largest memory no lease covers was Holder's).
+// holders_refused while the largest memory no lease covers was Holder's)
+// and unloaded (a yield to an explicit unload the instrument confirmed,
+// with the unload's cause word in Cause).
 type auditRecord struct {
 	Event      string
 	Asker      string
@@ -33,6 +35,7 @@ type auditRecord struct {
 	Amount     int64
 	Requested  int64
 	Answer     string
+	Cause      string
 	TookMS     int64
 }
 
@@ -52,14 +55,15 @@ var recordMessages = map[string]string{
 	"bound":           "Lease bound to a process",
 	"freed":           "Memory freed for another load",
 	"foreign":         "Load blocked by memory OpenAbstractions doesn't manage",
+	"unloaded":        "Memory freed on request",
 	"borrower":        "Lease group changed",
 	"yield_borrowers": "Asked a lease group to yield",
 }
 
 // privateSuffix marks an attribute that names a program or what it holds.
-// Another program's holdings are what abstraction.resource/table.read guards
-// (RES-T4), so these values reach only the record's emitter and the person's
-// own log viewer (logging LOG-P12). Every other reader of the runtime's log
+// Another program's holdings are what abstraction.resource/table.read guards,
+// so these values reach only the record's emitter and the person's
+// own log viewer. Every other reader of the runtime's log
 // receives oa_event, resource and took_ms.
 const privateSuffix = ".private"
 
@@ -77,6 +81,9 @@ func (r auditRecord) attrs() []slog.Attr {
 	out := []slog.Attr{slog.String("oa_event", recordEventPrefix+r.Event)}
 	if r.Resource != "" {
 		out = append(out, slog.String("resource", r.Resource))
+	}
+	if r.Cause != "" {
+		out = append(out, slog.String("cause", r.Cause))
 	}
 	for _, field := range [...]struct{ key, value string }{
 		{"asker" + privateSuffix, r.Asker}, {AskerLeaseAttribute, r.AskerLease}, {"holder" + privateSuffix, r.Holder},

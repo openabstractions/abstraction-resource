@@ -266,7 +266,12 @@ export interface YieldRecord {
 }
 
 // A request that this holder give back the named lease of amount bytes of
-// resource. reason names the program that asked, as rights names it.
+// resource. reason names the program that asked, as rights names it. An
+// explicit unload's reason is a word of yield_causes, one space, then that
+// program: unload:person holds back new admissions until the stop, and
+// unload:app stops at the first moment no request runs or waits. A second
+// request for the same lease with unload:person raises an open unload:app, and
+// the holder applies the strongest open cause (ROUTE-R2).
 export interface YieldRequest {
   id: string;
   resource: string;
@@ -409,5 +414,7 @@ export declare const resourceLeasesContract: "abstraction.resource/leases@1";
 export declare const resourceTableContract: "abstraction.resource/table@1";
 
 export declare const toJson: <K extends keyof JsonRecords>(kind: K, value: JsonRecords[K]) => Uint8Array;
+
+export declare const yieldCauses: readonly ["unload:person", "unload:app"];
 
 export {};

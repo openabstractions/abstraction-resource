@@ -204,6 +204,9 @@ KNOWN_RESOURCES = ["card:0", "memory", "awake"]
 RESOURCE_ERROR_CODES = ["internal", "invalid_request", "caller_refused", "unknown_resource", "policy_unavailable", "forbidden"]
 
 
+YIELD_CAUSES = ["unload:person", "unload:app"]
+
+
 @dataclasses.dataclass(kw_only=True)
 class Holder:
     """program and account are the subject as rights names it: an absolute image
@@ -324,7 +327,12 @@ class AcquireFreeResult:
 @dataclasses.dataclass(kw_only=True)
 class YieldRequest:
     """A request that this holder give back the named lease of amount bytes of
-    resource. reason names the program that asked, as rights names it."""
+    resource. reason names the program that asked, as rights names it. An
+    explicit unload's reason is a word of yield_causes, one space, then that
+    program: unload:person holds back new admissions until the stop, and
+    unload:app stops at the first moment no request runs or waits. A second
+    request for the same lease with unload:person raises an open unload:app, and
+    the holder applies the strongest open cause (ROUTE-R2)."""
 
     id: str = ""
     resource: str = ""

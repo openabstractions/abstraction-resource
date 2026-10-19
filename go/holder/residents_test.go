@@ -32,20 +32,14 @@ func TestResidentsDoesNotWaitForALoadInProgress(t *testing.T) {
 
 // Loaded reports each loaded component's resource, lease amount, last use
 // and unload time (router ResidentModel, models ps): a later use moves the
-// last use, the unload time is the last use plus the component's own idle
-// time, and an unloaded component leaves the list.
+// last use, the unload time is the last use plus the idle time, and an
+// unloaded component leaves the list. Under KeepLoaded there is none.
 func TestLoadedReportsAmountLastUseAndUnloadTime(t *testing.T) {
 	var mu sync.Mutex
 	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
 	advance := func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
-	h, err := New(Options{Leases: &testLeases{}, Resource: "card:0", Idle: time.Hour, Now: clock,
-		IdleFor: func(name string) time.Duration {
-			if name == "b" {
-				return 5 * time.Minute
-			}
-			return 0
-		}})
+	h, err := New(Options{Leases: &testLeases{}, Resource: "card:0", Idle: time.Hour, Now: clock})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +60,7 @@ func TestLoadedReportsAmountLastUseAndUnloadTime(t *testing.T) {
 	got := h.Loaded()
 	want := []Loaded{
 		{Name: "a", Resource: "card:0", Amount: 4096, LastUsed: loadedAt, UnloadAt: loadedAt.Add(time.Hour)},
-		{Name: "b", Resource: "card:0", Amount: 4096, LastUsed: usedAt, UnloadAt: usedAt.Add(5 * time.Minute)},
+		{Name: "b", Resource: "card:0", Amount: 4096, LastUsed: usedAt, UnloadAt: usedAt.Add(time.Hour)},
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("Loaded = %+v, want %+v", got, want)
@@ -76,5 +70,15 @@ func TestLoadedReportsAmountLastUseAndUnloadTime(t *testing.T) {
 	}
 	if got := h.Loaded(); len(got) != 1 || got[0].Name != "b" {
 		t.Fatalf("Loaded after unload = %+v", got)
+	}
+	kept, err := New(Options{Leases: &testLeases{}, Resource: "card:0", KeepLoaded: true, Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := kept.Ensure(context.Background(), "a", prepare(&testOwned{alive: true, stop: true})); err != nil {
+		t.Fatal(err)
+	}
+	if got := kept.Loaded(); len(got) != 1 || !got[0].UnloadAt.IsZero() {
+		t.Fatalf("Loaded under KeepLoaded = %+v, want no unload time", got)
 	}
 }

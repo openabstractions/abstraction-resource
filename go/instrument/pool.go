@@ -10,6 +10,10 @@ package instrument
 // the card's own GPU-visible share (CONTRACT.md RES-L2).
 func MachineMemory() int64 { return machineMemory() }
 
+// MachineMemoryAvailable is the physical memory the OS can give programs now
+// without paging, in bytes, and 0 where the platform will not say.
+func MachineMemoryAvailable() int64 { return machineMemoryAvailable() }
+
 // SharedCardCapacity is a card's capacity carved from memory bytes of
 // physical memory when no instrument states the card's own share: memory less
 // the system's reserve, an eighth of memory and at least 4 GiB, so the
