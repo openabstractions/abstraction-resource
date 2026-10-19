@@ -32,3 +32,20 @@ func machineMemory() int64 {
 	}
 	return 0
 }
+
+// Linux PSI reports full stalls when all non-idle tasks are waiting
+// for memory. Use the kernel's shortest rolling observation.
+func memoryPressure() bool {
+	raw, err := os.ReadFile("/proc/pressure/memory")
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if rest, ok := strings.CutPrefix(line, "full avg10="); ok {
+			value, _, _ := strings.Cut(rest, " ")
+			avg, err := strconv.ParseFloat(value, 64)
+			return err == nil && avg > 0
+		}
+	}
+	return false
+}

@@ -34,3 +34,7 @@ func SharedCardCapacity(memory int64) int64 {
 type ChildMeasured interface {
 	ChildUsage(pid int, startID string) (int64, error)
 }
+
+// MemoryPressure reports the operating system's low-memory signal. An
+// unavailable reading gives no evidence for discarding cached work.
+func MemoryPressure() bool { return memoryPressure() }

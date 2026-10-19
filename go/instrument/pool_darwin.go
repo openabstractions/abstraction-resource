@@ -12,3 +12,9 @@ func machineMemory() int64 {
 	}
 	return int64(bytes)
 }
+
+func memoryPressure() bool {
+	level, err := unix.SysctlUint32("kern.memorystatus_vm_pressure_level")
+	const normal = 1
+	return err == nil && level > normal
+}
