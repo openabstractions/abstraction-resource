@@ -140,6 +140,14 @@ class AcquireOutcome(_StrEnum):
     FORBIDDEN = "forbidden"
 
 
+class PendingOutcome(_StrEnum):
+    WAITING = "waiting"
+    NONE = "none"
+    INVALID = "invalid"
+    FORBIDDEN = "forbidden"
+    UNAVAILABLE = "unavailable"
+
+
 class AcquireFreeOutcome(_StrEnum):
     ACQUIRED = "acquired"
     INSUFFICIENT = "insufficient"
@@ -162,6 +170,17 @@ class ProcessBindOutcome(_StrEnum):
     INVALID = "invalid"
     FORBIDDEN = "forbidden"
     UNAVAILABLE = "unavailable"
+
+
+class GroupChangeOutcome(_StrEnum):
+    APPLIED = "applied"
+    UNKNOWN_LEASE = "unknown_lease"
+    NOT_PERMITTED = "not_permitted"
+    OTHER_POOL = "other_pool"
+    FULL = "full"
+    INVALID = "invalid"
+    UNAVAILABLE = "unavailable"
+    FORBIDDEN = "forbidden"
 
 
 class ServiceErrorCode(_StrEnum):
@@ -278,6 +297,19 @@ class AcquireResult:
 
 
 @dataclasses.dataclass(kw_only=True)
+class PendingAcquire:
+    """The bound caller's own pending AcquireRequest. waiting carries the request's
+    current word and revision. none means no request with that key is pending
+    for the caller: it never began, it ended, or another caller made it. A
+    request that ends while observed answers none with its revision advanced.
+    Other outcomes carry an empty word and revision 0."""
+
+    outcome: PendingOutcome | None = None
+    word: str = ""
+    revision: int = 0
+
+
+@dataclasses.dataclass(kw_only=True)
 class AcquireFreeResult:
     """lease is present exactly for acquired. asked is always empty: AcquireFree
     asks nobody to yield. Its outcomes belong to this new method; Acquire
@@ -353,6 +385,15 @@ class ProcessBindResult:
 
 
 @dataclasses.dataclass(kw_only=True)
+class GroupChangeResult:
+    """borrowers is the group's borrower count after the change; for
+    YieldBorrowers, the number of borrowers asked."""
+
+    outcome: GroupChangeOutcome | None = None
+    borrowers: int = 0
+
+
+@dataclasses.dataclass(kw_only=True)
 class _TableResourcesArguments:
     pass
 
@@ -375,6 +416,21 @@ class _LeasesAcquireForArguments:
 class _LeasesAcquireArguments:
     resource: str = ""
     amount: int = 0
+    wait_ms: int = 0
+
+
+@dataclasses.dataclass(kw_only=True)
+class _LeasesAcquireRequestArguments:
+    request: str = ""
+    resource: str = ""
+    amount: int = 0
+    wait_ms: int = 0
+
+
+@dataclasses.dataclass(kw_only=True)
+class _LeasesObservePendingArguments:
+    request: str = ""
+    revision: int = 0
     wait_ms: int = 0
 
 
@@ -420,11 +476,31 @@ class _LeasesLabelArguments:
 
 
 @dataclasses.dataclass(kw_only=True)
+class _LeasesAddBorrowerArguments:
+    holding: str = ""
+    borrower_lease: str = ""
+    borrower_program: str = ""
+
+
+@dataclasses.dataclass(kw_only=True)
+class _LeasesRemoveBorrowerArguments:
+    holding: str = ""
+    borrower_lease: str = ""
+
+
+@dataclasses.dataclass(kw_only=True)
+class _LeasesYieldBorrowersArguments:
+    holding: str = ""
+    reason: str = ""
+
+
+@dataclasses.dataclass(kw_only=True)
 class _ServiceFrame:
     version: int = 0
     service: str = ""
     method: str = ""
     arguments: bytes | str = ""
+    timeout_ms: int | None = None
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -463,6 +539,16 @@ class _LeasesAcquireResult:
 
 
 @dataclasses.dataclass(kw_only=True)
+class _LeasesAcquireRequestResult:
+    value: AcquireResult = dataclasses.field(default_factory=AcquireResult)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _LeasesObservePendingResult:
+    value: PendingAcquire = dataclasses.field(default_factory=PendingAcquire)
+
+
+@dataclasses.dataclass(kw_only=True)
 class _LeasesAcquireFreeResult:
     value: AcquireFreeResult = dataclasses.field(default_factory=AcquireFreeResult)
 
@@ -495,6 +581,21 @@ class _LeasesBindProcessResult:
 @dataclasses.dataclass(kw_only=True)
 class _LeasesLabelResult:
     value: LeaseChangeResult = dataclasses.field(default_factory=LeaseChangeResult)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _LeasesAddBorrowerResult:
+    value: GroupChangeResult = dataclasses.field(default_factory=GroupChangeResult)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _LeasesRemoveBorrowerResult:
+    value: GroupChangeResult = dataclasses.field(default_factory=GroupChangeResult)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _LeasesYieldBorrowersResult:
+    value: GroupChangeResult = dataclasses.field(default_factory=GroupChangeResult)
 
 
 def _write_holder(out, v, depth):
@@ -748,6 +849,37 @@ def _write_acquire_result(out, v, depth):
     out += b"}"
 
 
+def _write_pending_acquire(out, v, depth):
+    if isinstance(v.word, str):
+        _size = len(v.word.encode("utf-8", "surrogatepass"))
+        if _size > 128: raise Refusal("bad_value", 0)
+    if isinstance(v.word, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.word): raise Refusal("bad_value", 0)
+    if type(v.revision) is not int: raise Refusal("wrong_type", 0)
+    if v.revision < 0 or v.revision > 9223372036854775807: raise Refusal("bad_value", 0)
+    _closed_enum(PendingOutcome, v.outcome)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "outcome")
+    out += b": "
+    _esc(out, v.outcome)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "word")
+    out += b": "
+    _esc(out, v.word)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "revision")
+    out += b": "
+    _num(out, v.revision)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
 def _write_acquire_free_result(out, v, depth):
     _closed_enum(AcquireFreeOutcome, v.outcome)
     out += b"{"
@@ -938,6 +1070,27 @@ def _write_process_bind_result(out, v, depth):
     out += b"}"
 
 
+def _write_group_change_result(out, v, depth):
+    if type(v.borrowers) is not int: raise Refusal("wrong_type", 0)
+    if v.borrowers < 0 or v.borrowers > 16: raise Refusal("bad_value", 0)
+    _closed_enum(GroupChangeOutcome, v.outcome)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "outcome")
+    out += b": "
+    _esc(out, v.outcome)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "borrowers")
+    out += b": "
+    _num(out, v.borrowers)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
 def _write_oa_table_resources_arguments(out, v, depth):
     out += b"{"
     out += b"}"
@@ -1012,6 +1165,80 @@ def _write_oa_leases_acquire_arguments(out, v, depth):
     _esc(out, "amount")
     out += b": "
     _num(out, v.amount)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "wait_ms")
+    out += b": "
+    _num(out, v.wait_ms)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_leases_acquire_request_arguments(out, v, depth):
+    if isinstance(v.request, str):
+        _size = len(v.request.encode("utf-8", "surrogatepass"))
+        if _size < 16 or _size > 128: raise Refusal("bad_value", 0)
+    if isinstance(v.request, str) and not all(c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-" for c in v.request): raise Refusal("bad_value", 0)
+    if isinstance(v.resource, str):
+        _size = len(v.resource.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 1024: raise Refusal("bad_value", 0)
+    if isinstance(v.resource, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.resource): raise Refusal("bad_value", 0)
+    if type(v.amount) is not int: raise Refusal("wrong_type", 0)
+    if v.amount < 0 or v.amount > 9223372036854775807: raise Refusal("bad_value", 0)
+    if type(v.wait_ms) is not int: raise Refusal("wrong_type", 0)
+    if v.wait_ms < 0 or v.wait_ms > 120000: raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "request")
+    out += b": "
+    _esc(out, v.request)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "resource")
+    out += b": "
+    _esc(out, v.resource)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "amount")
+    out += b": "
+    _num(out, v.amount)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "wait_ms")
+    out += b": "
+    _num(out, v.wait_ms)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_leases_observe_pending_arguments(out, v, depth):
+    if isinstance(v.request, str):
+        _size = len(v.request.encode("utf-8", "surrogatepass"))
+        if _size < 16 or _size > 128: raise Refusal("bad_value", 0)
+    if isinstance(v.request, str) and not all(c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-" for c in v.request): raise Refusal("bad_value", 0)
+    if type(v.revision) is not int: raise Refusal("wrong_type", 0)
+    if v.revision < 0 or v.revision > 9223372036854775807: raise Refusal("bad_value", 0)
+    if type(v.wait_ms) is not int: raise Refusal("wrong_type", 0)
+    if v.wait_ms < 0 or v.wait_ms > 30000: raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "request")
+    out += b": "
+    _esc(out, v.request)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "revision")
+    out += b": "
+    _num(out, v.revision)
     out += b","
     out += b"\n"
     _pad(out, depth + 1)
@@ -1148,7 +1375,97 @@ def _write_oa_leases_label_arguments(out, v, depth):
     out += b"}"
 
 
+def _write_oa_leases_add_borrower_arguments(out, v, depth):
+    if isinstance(v.holding, str):
+        _size = len(v.holding.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 128: raise Refusal("bad_value", 0)
+    if isinstance(v.holding, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.holding): raise Refusal("bad_value", 0)
+    if isinstance(v.borrower_lease, str):
+        _size = len(v.borrower_lease.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 128: raise Refusal("bad_value", 0)
+    if isinstance(v.borrower_lease, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.borrower_lease): raise Refusal("bad_value", 0)
+    if isinstance(v.borrower_program, str):
+        _size = len(v.borrower_program.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 1024: raise Refusal("bad_value", 0)
+    if isinstance(v.borrower_program, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.borrower_program): raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "holding")
+    out += b": "
+    _esc(out, v.holding)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "borrower_lease")
+    out += b": "
+    _esc(out, v.borrower_lease)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "borrower_program")
+    out += b": "
+    _esc(out, v.borrower_program)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_leases_remove_borrower_arguments(out, v, depth):
+    if isinstance(v.holding, str):
+        _size = len(v.holding.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 128: raise Refusal("bad_value", 0)
+    if isinstance(v.holding, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.holding): raise Refusal("bad_value", 0)
+    if isinstance(v.borrower_lease, str):
+        _size = len(v.borrower_lease.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 128: raise Refusal("bad_value", 0)
+    if isinstance(v.borrower_lease, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.borrower_lease): raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "holding")
+    out += b": "
+    _esc(out, v.holding)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "borrower_lease")
+    out += b": "
+    _esc(out, v.borrower_lease)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_leases_yield_borrowers_arguments(out, v, depth):
+    if isinstance(v.holding, str):
+        _size = len(v.holding.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 128: raise Refusal("bad_value", 0)
+    if isinstance(v.holding, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.holding): raise Refusal("bad_value", 0)
+    if isinstance(v.reason, str):
+        _size = len(v.reason.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 200: raise Refusal("bad_value", 0)
+    if isinstance(v.reason, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.reason): raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "holding")
+    out += b": "
+    _esc(out, v.holding)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "reason")
+    out += b": "
+    _esc(out, v.reason)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
 def _write_oa_service_frame(out, v, depth):
+    if v.timeout_ms is not None and type(v.timeout_ms) is not int: raise Refusal("wrong_type", 0)
+    if v.timeout_ms is not None and not (-9223372036854775808 <= v.timeout_ms <= 9223372036854775807): raise Refusal("number_spelling", 0)
     out += b"{"
     out += b"\n"
     _pad(out, depth + 1)
@@ -1173,6 +1490,13 @@ def _write_oa_service_frame(out, v, depth):
     _esc(out, "arguments")
     out += b": "
     out += v.arguments.encode("utf-8") if isinstance(v.arguments, str) else v.arguments
+    if v.timeout_ms is not None:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "timeout_ms")
+        out += b": "
+        _num(out, v.timeout_ms)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -1280,6 +1604,30 @@ def _write_oa_leases_acquire_result(out, v, depth):
     out += b"}"
 
 
+def _write_oa_leases_acquire_request_result(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "value")
+    out += b": "
+    _write_acquire_result(out, v.value, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_leases_observe_pending_result(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "value")
+    out += b": "
+    _write_pending_acquire(out, v.value, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
 def _write_oa_leases_acquire_free_result(out, v, depth):
     out += b"{"
     out += b"\n"
@@ -1359,6 +1707,42 @@ def _write_oa_leases_label_result(out, v, depth):
     _esc(out, "value")
     out += b": "
     _write_lease_change_result(out, v.value, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_leases_add_borrower_result(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "value")
+    out += b": "
+    _write_group_change_result(out, v.value, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_leases_remove_borrower_result(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "value")
+    out += b": "
+    _write_group_change_result(out, v.value, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_leases_yield_borrowers_result(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "value")
+    out += b": "
+    _write_group_change_result(out, v.value, depth + 1)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -2250,6 +2634,63 @@ def _read_acquire_result(r):
     return v
 
 
+def _read_pending_acquire(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = PendingAcquire()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "outcome":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.outcome = r.string()
+            elif key == "word":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.word = r.string()
+            elif key == "revision":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.revision = r.integer(-9223372036854775808, 9223372036854775807)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 7 != 7:
+        raise r.refuse("missing_field")
+    _size = len(v.word.encode("utf-8", "surrogatepass"))
+    if _size > 128: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.word): raise r.refuse("bad_value")
+    if v.revision < 0 or v.revision > 9223372036854775807: raise r.refuse("bad_value")
+    try:
+        v.outcome = PendingOutcome(v.outcome)
+    except ValueError:
+        raise r.refuse("bad_enum") from None
+    return v
+
+
 def _read_acquire_free_result(r):
     if r.at() != _LBRACE:
         raise r.refuse("wrong_type")
@@ -2681,6 +3122,55 @@ def _read_process_bind_result(r):
     return v
 
 
+def _read_group_change_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = GroupChangeResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "outcome":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.outcome = r.string()
+            elif key == "borrowers":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.borrowers = r.integer(-9223372036854775808, 9223372036854775807)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 3 != 3:
+        raise r.refuse("missing_field")
+    if v.borrowers < 0 or v.borrowers > 16: raise r.refuse("bad_value")
+    try:
+        v.outcome = GroupChangeOutcome(v.outcome)
+    except ValueError:
+        raise r.refuse("bad_enum") from None
+    return v
+
+
 def _read_oa_table_resources_arguments(r):
     if r.at() != _LBRACE:
         raise r.refuse("wrong_type")
@@ -2864,6 +3354,122 @@ def _read_oa_leases_acquire_arguments(r):
     r.depth -= 1
     if seen & 7 != 7:
         raise r.refuse("missing_field")
+    return v
+
+
+def _read_oa_leases_acquire_request_arguments(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _LeasesAcquireRequestArguments()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "request":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.request = r.string()
+            elif key == "resource":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.resource = r.string()
+            elif key == "amount":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.amount = r.integer(-9223372036854775808, 9223372036854775807)
+            elif key == "wait_ms":
+                if seen & 8:
+                    raise r.refuse("duplicate_field")
+                seen |= 8
+                v.wait_ms = r.integer(-9223372036854775808, 9223372036854775807)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 15 != 15:
+        raise r.refuse("missing_field")
+    _size = len(v.request.encode("utf-8", "surrogatepass"))
+    if _size < 16 or _size > 128: raise r.refuse("bad_value")
+    if not all(c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-" for c in v.request): raise r.refuse("bad_value")
+    _size = len(v.resource.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 1024: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.resource): raise r.refuse("bad_value")
+    if v.amount < 0 or v.amount > 9223372036854775807: raise r.refuse("bad_value")
+    if v.wait_ms < 0 or v.wait_ms > 120000: raise r.refuse("bad_value")
+    return v
+
+
+def _read_oa_leases_observe_pending_arguments(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _LeasesObservePendingArguments()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "request":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.request = r.string()
+            elif key == "revision":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.revision = r.integer(-9223372036854775808, 9223372036854775807)
+            elif key == "wait_ms":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.wait_ms = r.integer(-9223372036854775808, 9223372036854775807)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 7 != 7:
+        raise r.refuse("missing_field")
+    _size = len(v.request.encode("utf-8", "surrogatepass"))
+    if _size < 16 or _size > 128: raise r.refuse("bad_value")
+    if not all(c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-" for c in v.request): raise r.refuse("bad_value")
+    if v.revision < 0 or v.revision > 9223372036854775807: raise r.refuse("bad_value")
+    if v.wait_ms < 0 or v.wait_ms > 30000: raise r.refuse("bad_value")
     return v
 
 
@@ -3177,6 +3783,164 @@ def _read_oa_leases_label_arguments(r):
     return v
 
 
+def _read_oa_leases_add_borrower_arguments(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _LeasesAddBorrowerArguments()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "holding":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.holding = r.string()
+            elif key == "borrower_lease":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.borrower_lease = r.string()
+            elif key == "borrower_program":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.borrower_program = r.string()
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 7 != 7:
+        raise r.refuse("missing_field")
+    _size = len(v.holding.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 128: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.holding): raise r.refuse("bad_value")
+    _size = len(v.borrower_lease.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 128: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.borrower_lease): raise r.refuse("bad_value")
+    _size = len(v.borrower_program.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 1024: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.borrower_program): raise r.refuse("bad_value")
+    return v
+
+
+def _read_oa_leases_remove_borrower_arguments(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _LeasesRemoveBorrowerArguments()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "holding":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.holding = r.string()
+            elif key == "borrower_lease":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.borrower_lease = r.string()
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 3 != 3:
+        raise r.refuse("missing_field")
+    _size = len(v.holding.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 128: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.holding): raise r.refuse("bad_value")
+    _size = len(v.borrower_lease.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 128: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.borrower_lease): raise r.refuse("bad_value")
+    return v
+
+
+def _read_oa_leases_yield_borrowers_arguments(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _LeasesYieldBorrowersArguments()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "holding":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.holding = r.string()
+            elif key == "reason":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.reason = r.string()
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 3 != 3:
+        raise r.refuse("missing_field")
+    _size = len(v.holding.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 128: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.holding): raise r.refuse("bad_value")
+    _size = len(v.reason.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 200: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.reason): raise r.refuse("bad_value")
+    return v
+
+
 def _read_oa_service_frame(r):
     if r.at() != _LBRACE:
         raise r.refuse("wrong_type")
@@ -3216,6 +3980,11 @@ def _read_oa_service_frame(r):
                     raise r.refuse("duplicate_field")
                 seen |= 8
                 v.arguments = r.raw_value()
+            elif key == "timeout_ms":
+                if seen & 16:
+                    raise r.refuse("duplicate_field")
+                seen |= 16
+                v.timeout_ms = r.integer(-9223372036854775808, 9223372036854775807)
             else:
                 raise r.refuse("unknown_field")
             r.ws()
@@ -3475,6 +4244,84 @@ def _read_oa_leases_acquire_result(r):
                     raise r.refuse("duplicate_field")
                 seen |= 1
                 v.value = _read_acquire_result(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
+def _read_oa_leases_acquire_request_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _LeasesAcquireRequestResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "value":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.value = _read_acquire_result(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
+def _read_oa_leases_observe_pending_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _LeasesObservePendingResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "value":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.value = _read_pending_acquire(r)
             else:
                 raise r.refuse("unknown_field")
             r.ws()
@@ -3763,6 +4610,123 @@ def _read_oa_leases_label_result(r):
     return v
 
 
+def _read_oa_leases_add_borrower_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _LeasesAddBorrowerResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "value":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.value = _read_group_change_result(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
+def _read_oa_leases_remove_borrower_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _LeasesRemoveBorrowerResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "value":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.value = _read_group_change_result(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
+def _read_oa_leases_yield_borrowers_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _LeasesYieldBorrowersResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "value":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.value = _read_group_change_result(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
 def decode(data):
     r = _Reader(bytes(data))
     r.ws()
@@ -3782,6 +4746,7 @@ _JSON_RECORDS = {
     Lease: (_write_lease, _read_lease),
     YieldRecord: (_write_yield_record, _read_yield_record),
     AcquireResult: (_write_acquire_result, _read_acquire_result),
+    PendingAcquire: (_write_pending_acquire, _read_pending_acquire),
     AcquireFreeResult: (_write_acquire_free_result, _read_acquire_free_result),
     YieldRequest: (_write_yield_request, _read_yield_request),
     YieldPage: (_write_yield_page, _read_yield_page),
@@ -3791,6 +4756,7 @@ _JSON_RECORDS = {
     LeaseChange: (_write_lease_change, _read_lease_change),
     LeaseChangeResult: (_write_lease_change_result, _read_lease_change_result),
     ProcessBindResult: (_write_process_bind_result, _read_process_bind_result),
+    GroupChangeResult: (_write_group_change_result, _read_group_change_result),
 }
 
 
@@ -3858,11 +4824,30 @@ def _service_encode(encoder, value, depth):
     return bytes(out)
 
 
-def _service_request(service, method, arguments):
-    v = _ServiceFrame(version=1, service=service, method=method, arguments=arguments)
+def _service_payload(frame):
+    value = _service_decode(_read_oa_service_frame, frame)
+    if value.version != 1:
+        raise DispatchError("unknown_version")
+    return value
+
+
+def _service_request(service, method, arguments, timeout_ms=None):
+    v = _ServiceFrame(version=1, service=service, method=method, arguments=arguments, timeout_ms=timeout_ms)
     frame = _service_encode(_write_oa_service_frame, v, 0)
     _service_decode(_read_oa_service_frame, frame)
     return frame
+
+
+def _service_exchange(transport, service, method, arguments):
+    frame = _service_request(service, method, arguments)
+    exchange = getattr(transport, "_exchange_frame_timed", None)
+    if exchange is None:
+        return transport.exchange_frame(frame)
+    timed = _service_request(service, method, arguments, timeout_ms=0)
+    # The encoder writes timeout_ms last. Split its known final zero only.
+    if not timed.endswith(b'"timeout_ms": 0\n}'):
+        raise Refusal("missing_field", 0)
+    return exchange(frame, timed[:-3], timed[-2:])
 
 
 def _service_check(kind, value, depth=0):
@@ -3944,6 +4929,180 @@ def _service_response(frame, service, method):
         raise ServiceError(error.code, error.message)
     return reply.payload
 
+
+import contextvars as _contextvars
+
+
+class CallContext:
+    """The context a handler call runs under (abstraction-ipc IPC-A1, IPC-D5).
+
+    deadline is a time.monotonic() value, the caller's remaining time the frame
+    carried as timeout_ms, or None when it carried none. closed is a
+    threading.Event the receiver sets when the caller's connection closes."""
+
+    def __init__(self, deadline=None, closed=None):
+        import threading
+        self.deadline = deadline
+        self.closed = closed if closed is not None else threading.Event()
+
+    def remaining(self):
+        """Seconds until the deadline, never below zero, or None without one."""
+        if self.deadline is None:
+            return None
+        import time
+        return max(0.0, self.deadline - time.monotonic())
+
+    def done(self):
+        """Whether the caller's deadline passed or its connection closed."""
+        left = self.remaining()
+        return self.closed.is_set() or (left is not None and left <= 0)
+
+    def wait(self, timeout=None):
+        """Blocks until done() or timeout seconds pass, and answers done()."""
+        import threading
+        left = self.remaining()
+        if left is not None and (timeout is None or left < timeout):
+            timeout = left
+        if timeout is not None:
+            timeout = min(timeout, threading.TIMEOUT_MAX)
+        self.closed.wait(timeout)
+        return self.done()
+
+
+_CALL = _contextvars.ContextVar("call")
+
+
+def call_context():
+    """The CallContext of the handler call running now; outside one, a context
+    with no deadline that never closes."""
+    return _CALL.get(None) or CallContext()
+
+
+def _call_context(request, closed):
+    # A timeout_ms above 100 years reads as absent (abstraction-ipc IPC-A1).
+    deadline = None
+    if request.timeout_ms is not None and request.timeout_ms <= 100 * 365 * 24 * 3600 * 1000:
+        import time
+        deadline = time.monotonic() + max(0, request.timeout_ms) / 1000.0
+    return CallContext(deadline, closed)
+
+
+def _service_reply(request, payload, error=None):
+    # The reply to request: payload on success, else error's code. Even an
+    # error's diagnostic is validated before it reaches the wire.
+    reply = _ServiceReply(version=1, service=request.service, method=request.method,
+                          ok=error is None, payload=payload)
+    if error is not None:
+        if isinstance(error, ServiceError):
+            if error.code:
+                failure = _ServiceError(code=error.code, message=error.message or "")
+            else:
+                failure = _ServiceError(code="internal", message="handler failed")
+        elif isinstance(error, Refusal):
+            failure = _ServiceError(code=error.word)
+        else:
+            failure = _ServiceError(code=error.code)
+        reply.payload = _service_encode(_write_oa_service_error, failure, 1)
+    frame = _service_encode(_write_oa_service_reply, reply, 0)
+    _service_decode(_read_oa_service_reply, frame)
+    return frame
+
+
+def _service_result(cls, writer, reader, kind, result):
+    # A handler's result as the reply payload; a result the contract refuses
+    # reads invalid_result.
+    try:
+        if kind is None:
+            value = cls()
+        else:
+            _service_check(kind, result)
+            value = cls(value=result)
+        payload = _service_encode(writer, value, 1)
+        _service_decode(reader, payload, 1)
+    except Exception:
+        raise ServiceError("invalid_result", "") from None
+    return payload
+
+
+def _handler_failed(service, method):
+    # The reply stays internal; the exception goes to standard error,
+    # which the runtime keeps as the process log.
+    import sys
+    import traceback
+    try:
+        sys.stderr.write("%s %s: handler failed\n%s" % (service, method, traceback.format_exc()))
+    except Exception:
+        pass
+
+
+def _describe_endpoint(request, program, version, services):
+    if request.method != "Describe":
+        return _service_reply(request, "", DispatchError("unknown_method"))
+    arguments = request.arguments.encode("utf-8") if isinstance(request.arguments, str) else bytes(request.arguments)
+    inner = arguments.strip(bytes(_WS))
+    if inner[:1] != b"{" or inner[-1:] != b"}" or inner[1:-1].strip(bytes(_WS)):
+        return _service_reply(request, "", Refusal("unknown_field", 0))
+    out = bytearray(b'{"value":{"outcome":"described","program":')
+    _esc(out, program)
+    out += b',"version":'
+    _esc(out, version)
+    out += b',"services":['
+    for i, service in enumerate(services):
+        contract, ready, why = service.describe_service()
+        guarantees, capabilities = service.describe_service_metadata()
+        if i:
+            out += b","
+        out += b'{"contract":'
+        _esc(out, contract)
+        out += b',"readiness":"ready","why":' if ready else b',"readiness":"not_ready","why":'
+        _esc(out, "" if ready else why)
+        out += b',"guarantees":['
+        for j, guarantee in enumerate(guarantees or []):
+            if j:
+                out += b","
+            _esc(out, guarantee)
+        out += b'],"capabilities":{'
+        for j, key in enumerate(sorted(capabilities or {}, key=lambda k: k.encode("utf-8"))):
+            if j:
+                out += b","
+            _esc(out, key)
+            out += b":"
+            _esc(out, capabilities[key])
+        out += b"}}"
+    out += b"]}}"
+    return _service_reply(request, bytes(out))
+
+
+def serve_endpoint(frame, program, version, *services, closed=None):
+    """Answer one request-response frame for an endpoint hosting services,
+    each a generated dispatcher of any package. An abstraction.facade/endpoint@1
+    Describe frame lists them in the order given, with program and version as
+    the provider's own display name and version, never authority. Any other
+    frame goes to the dispatcher of the service it names; a frame naming none
+    reads unknown_service, and a service that takes only one-way frames reads
+    wrong_mode. A malformed envelope raises Refusal or DispatchError. closed,
+    a threading.Event the receiver sets when the caller's connection closes,
+    reaches each dispatcher that takes it (CallContext)."""
+    request = _service_payload(frame)
+    if request.service == "abstraction.facade/endpoint@1":
+        return _describe_endpoint(request, program, version, services)
+    for service in services:
+        if service.service_contract() != request.service:
+            continue
+        exchange = getattr(service, "exchange_frame", None)
+        if exchange is None:
+            return _service_reply(request, "", DispatchError("wrong_mode"))
+        if closed is not None:
+            import inspect
+            try:
+                takes = "closed" in inspect.signature(exchange).parameters
+            except (TypeError, ValueError):
+                takes = False
+            if takes:
+                return exchange(frame, closed=closed)
+        return exchange(frame)
+    return _service_reply(request, "", DispatchError("unknown_service"))
+
 _SERVICE_RECORDS = {
     "Holder": (Holder, [("program", "string", "never"), ("account", "string", "never"), ("amount", "i64", "never"), ("evidence", "enum", "never"), ("lease", "string", "zero"), ("grant", "string", "zero"), ("since", "string", "zero"), ("detail", "string", "zero"), ]),
     "ResourceState": (ResourceState, [("resource", "string", "never"), ("capacity", "i64", "never"), ("held", "i64", "never"), ("holders", "list<Holder>", "never"), ("observed", "string", "never"), ("instrument", "string", "never"), ]),
@@ -3953,6 +5112,7 @@ _SERVICE_RECORDS = {
     "Lease": (Lease, [("id", "string", "never"), ("resource", "string", "never"), ("amount", "i64", "never"), ("since", "string", "never"), ("renew_by", "string", "never"), ]),
     "YieldRecord": (YieldRecord, [("holder", "string", "never"), ("amount", "i64", "never"), ("answer", "string", "never"), ("took_ms", "i64", "never"), ]),
     "AcquireResult": (AcquireResult, [("outcome", "enum", "never"), ("lease", "Lease", "absent"), ("asked", "list<YieldRecord>", "never"), ]),
+    "PendingAcquire": (PendingAcquire, [("outcome", "enum", "never"), ("word", "string", "never"), ("revision", "i64", "never"), ]),
     "AcquireFreeResult": (AcquireFreeResult, [("outcome", "enum", "never"), ("lease", "Lease", "absent"), ("asked", "list<YieldRecord>", "never"), ]),
     "YieldRequest": (YieldRequest, [("id", "string", "never"), ("resource", "string", "never"), ("amount", "i64", "never"), ("reason", "string", "never"), ("at", "string", "never"), ("lease", "string", "never"), ]),
     "YieldPage": (YieldPage, [("requests", "list<YieldRequest>", "never"), ("next", "string", "never"), ]),
@@ -3962,10 +5122,13 @@ _SERVICE_RECORDS = {
     "LeaseChange": (LeaseChange, [("applied", "bool", "never"), ("lease", "Lease", "absent"), ]),
     "LeaseChangeResult": (LeaseChangeResult, [("outcome", "enum", "never"), ("change", "LeaseChange", "absent"), ]),
     "ProcessBindResult": (ProcessBindResult, [("outcome", "enum", "never"), ]),
+    "GroupChangeResult": (GroupChangeResult, [("outcome", "enum", "never"), ("borrowers", "i64", "never"), ]),
     "OATableResourcesArguments": (_TableResourcesArguments, []),
     "OATableHoldersArguments": (_TableHoldersArguments, [("resource", "string", "never"), ("fresh", "bool", "never"), ]),
     "OALeasesAcquireForArguments": (_LeasesAcquireForArguments, [("subject", "OAImported0", "never"), ("resource", "string", "never"), ("amount", "i64", "never"), ("wait_ms", "i64", "never"), ]),
     "OALeasesAcquireArguments": (_LeasesAcquireArguments, [("resource", "string", "never"), ("amount", "i64", "never"), ("wait_ms", "i64", "never"), ]),
+    "OALeasesAcquireRequestArguments": (_LeasesAcquireRequestArguments, [("request", "string", "never"), ("resource", "string", "never"), ("amount", "i64", "never"), ("wait_ms", "i64", "never"), ]),
+    "OALeasesObservePendingArguments": (_LeasesObservePendingArguments, [("request", "string", "never"), ("revision", "i64", "never"), ("wait_ms", "i64", "never"), ]),
     "OALeasesAcquireFreeArguments": (_LeasesAcquireFreeArguments, [("resource", "string", "never"), ("amount", "i64", "never"), ]),
     "OALeasesRenewArguments": (_LeasesRenewArguments, [("lease", "string", "never"), ]),
     "OALeasesReleaseArguments": (_LeasesReleaseArguments, [("lease", "string", "never"), ]),
@@ -3973,13 +5136,18 @@ _SERVICE_RECORDS = {
     "OALeasesAnswerArguments": (_LeasesAnswerArguments, [("request", "string", "never"), ("answer", "enum", "never"), ("reason", "string", "never"), ]),
     "OALeasesBindProcessArguments": (_LeasesBindProcessArguments, [("lease", "string", "never"), ("pid", "i64", "never"), ]),
     "OALeasesLabelArguments": (_LeasesLabelArguments, [("lease", "string", "never"), ("text", "string", "never"), ]),
-    "OAServiceFrame": (_ServiceFrame, [("version", "i32", "never"), ("service", "string", "never"), ("method", "string", "never"), ("arguments", "json", "never"), ]),
+    "OALeasesAddBorrowerArguments": (_LeasesAddBorrowerArguments, [("holding", "string", "never"), ("borrower_lease", "string", "never"), ("borrower_program", "string", "never"), ]),
+    "OALeasesRemoveBorrowerArguments": (_LeasesRemoveBorrowerArguments, [("holding", "string", "never"), ("borrower_lease", "string", "never"), ]),
+    "OALeasesYieldBorrowersArguments": (_LeasesYieldBorrowersArguments, [("holding", "string", "never"), ("reason", "string", "never"), ]),
+    "OAServiceFrame": (_ServiceFrame, [("version", "i32", "never"), ("service", "string", "never"), ("method", "string", "never"), ("arguments", "json", "never"), ("timeout_ms", "i64", "absent"), ]),
     "OAServiceReply": (_ServiceReply, [("version", "i32", "never"), ("service", "string", "never"), ("method", "string", "never"), ("ok", "bool", "never"), ("payload", "json", "never"), ]),
     "OAServiceError": (_ServiceError, [("code", "string", "never"), ("message", "string", "never"), ]),
     "OATableResourcesResult": (_TableResourcesResult, [("value", "ResourcesResult", "never"), ]),
     "OATableHoldersResult": (_TableHoldersResult, [("value", "HoldersResult", "never"), ]),
     "OALeasesAcquireForResult": (_LeasesAcquireForResult, [("value", "AcquireResult", "never"), ]),
     "OALeasesAcquireResult": (_LeasesAcquireResult, [("value", "AcquireResult", "never"), ]),
+    "OALeasesAcquireRequestResult": (_LeasesAcquireRequestResult, [("value", "AcquireResult", "never"), ]),
+    "OALeasesObservePendingResult": (_LeasesObservePendingResult, [("value", "PendingAcquire", "never"), ]),
     "OALeasesAcquireFreeResult": (_LeasesAcquireFreeResult, [("value", "AcquireFreeResult", "never"), ]),
     "OALeasesRenewResult": (_LeasesRenewResult, [("value", "LeaseChangeResult", "never"), ]),
     "OALeasesReleaseResult": (_LeasesReleaseResult, [("value", "LeaseChangeResult", "never"), ]),
@@ -3987,6 +5155,9 @@ _SERVICE_RECORDS = {
     "OALeasesAnswerResult": (_LeasesAnswerResult, [("value", "AnswerCallResult", "never"), ]),
     "OALeasesBindProcessResult": (_LeasesBindProcessResult, [("value", "ProcessBindResult", "never"), ]),
     "OALeasesLabelResult": (_LeasesLabelResult, [("value", "LeaseChangeResult", "never"), ]),
+    "OALeasesAddBorrowerResult": (_LeasesAddBorrowerResult, [("value", "GroupChangeResult", "never"), ]),
+    "OALeasesRemoveBorrowerResult": (_LeasesRemoveBorrowerResult, [("value", "GroupChangeResult", "never"), ]),
+    "OALeasesYieldBorrowersResult": (_LeasesYieldBorrowersResult, [("value", "GroupChangeResult", "never"), ]),
 }
 
 
@@ -4020,8 +5191,7 @@ class TableClient(Table):
         _args = _TableResourcesArguments()
         _arguments = _service_encode(_write_oa_table_resources_arguments, _args, 1)
         _service_decode(_read_oa_table_resources_arguments, _arguments, 1)
-        _request = _service_request("abstraction.resource/table@1", "Resources", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.resource/table@1", "Resources")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.resource/table@1", "Resources", _arguments), "abstraction.resource/table@1", "Resources")
         _result = _service_decode(_read_oa_table_resources_result, _payload, 1)
         if (_result.value.outcome == "ok") != (_result.value.list is not None):
             raise ServiceError("invalid_result", "")
@@ -4035,12 +5205,103 @@ class TableClient(Table):
         _args.fresh = fresh
         _arguments = _service_encode(_write_oa_table_holders_arguments, _args, 1)
         _service_decode(_read_oa_table_holders_arguments, _arguments, 1)
-        _request = _service_request("abstraction.resource/table@1", "Holders", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.resource/table@1", "Holders")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.resource/table@1", "Holders", _arguments), "abstraction.resource/table@1", "Holders")
         _result = _service_decode(_read_oa_table_holders_result, _payload, 1)
         if (_result.value.outcome == "ok") != (_result.value.state is not None):
             raise ServiceError("invalid_result", "")
         return _result.value
+
+
+class TableDispatcher:
+    """Answers abstraction.resource/table@1 frames with handler, an object with Table's methods.
+
+    Every argument is decoded and validated before the handler is called.
+    A handler's ServiceError becomes the reply's code and message; any other
+    exception reads internal and is written to standard error, and a
+    result the contract refuses reads invalid_result. A handler method
+    ready() returning (bool, str), and describe_metadata() returning
+    (guarantees, capabilities), feed endpoint@1 Describe.
+    """
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def service_contract(self):
+        """The wire name serve_endpoint routes this dispatcher's frames by."""
+        return "abstraction.resource/table@1"
+
+    def describe_service(self):
+        """(contract, ready, why) as abstraction.facade/endpoint@1 Describe lists it."""
+        ready = getattr(self.handler, "ready", None)
+        if ready is None:
+            return "abstraction.resource/table@1", True, ""
+        ok, why = ready()
+        return "abstraction.resource/table@1", bool(ok), "" if ok else why
+
+    def describe_service_metadata(self):
+        """The handler's optional (guarantees, capabilities) display facts."""
+        metadata = getattr(self.handler, "describe_metadata", None)
+        return metadata() if metadata is not None else ([], {})
+
+    def write_frame(self, frame):
+        request = _service_payload(frame)
+        if request.service != "abstraction.resource/table@1":
+            raise DispatchError("unknown_service")
+        if request.method == "Resources":
+            raise DispatchError("wrong_mode")
+        if request.method == "Holders":
+            raise DispatchError("wrong_mode")
+        raise DispatchError("unknown_method")
+
+    def exchange_frame(self, frame, closed=None):
+        """Answers frame. closed, a threading.Event the receiver sets when the
+        caller's connection closes, and the frame's timeout_ms make the
+        CallContext the handler reads through call_context()."""
+        request = _service_payload(frame)
+        if request.service == "abstraction.facade/endpoint@1":
+            return _describe_endpoint(request, "", "", (self,))
+        if request.service != "abstraction.resource/table@1":
+            return _service_reply(request, "", DispatchError("unknown_service"))
+        token = _CALL.set(_call_context(request, closed))
+        try:
+            if request.method == "Resources":
+                args = _service_decode(_read_oa_table_resources_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_resources(args))
+            if request.method == "Holders":
+                args = _service_decode(_read_oa_table_holders_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_holders(args))
+            raise DispatchError("unknown_method")
+        except (ServiceError, DispatchError, Refusal) as error:
+            failure = error
+        finally:
+            _CALL.reset(token)
+        return _service_reply(request, "", failure)
+
+    def _invoke_resources(self, args):
+        try:
+            result = self.handler.resources()
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.resource/table@1", "Resources")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_TableResourcesResult, _write_oa_table_resources_result, _read_oa_table_resources_result, "ResourcesResult", result)
+        if (result.outcome == "ok") != (result.list is not None):
+            raise ServiceError("invalid_result", "")
+        return payload
+
+    def _invoke_holders(self, args):
+        try:
+            result = self.handler.holders(args.resource, args.fresh)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.resource/table@1", "Holders")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_TableHoldersResult, _write_oa_table_holders_result, _read_oa_table_holders_result, "HoldersResult", result)
+        if (result.outcome == "ok") != (result.state is not None):
+            raise ServiceError("invalid_result", "")
+        return payload
 
 
 class Leases:
@@ -4070,6 +5331,23 @@ class Leases:
         when capacity is known and amount exceeds it), then holders are asked in
         the service's order and the result is acquired or holders_refused.
         Nothing is killed."""
+        raise NotImplementedError
+
+    def acquire_request(self, request: str, resource: str, amount: int, wait_ms: int) -> AcquireResult:
+        """Acquire under a caller-chosen request key, so ObservePending can follow
+        the wait. Semantics and order are Acquire's. request is 16..128
+        characters from A-Z a-z 0-9 _ -, scoped to the bound caller; one pending
+        request per key, and a duplicate answers invalid before the rights
+        decision. The key grants nothing."""
+        raise NotImplementedError
+
+    def observe_pending(self, request: str, revision: int, wait_ms: int) -> PendingAcquire:
+        """The bound caller's own pending AcquireRequest. Revision 0 answers at
+        once. With a later revision, a key that has not begun reads as unchanged
+        until the caller's own AcquireRequest under it begins. Otherwise the
+        call answers when the request's word or revision differs from revision,
+        or when wait_ms ends with the unchanged reading. Event-driven: the
+        book's own word changes wake it, with no polling interval."""
         raise NotImplementedError
 
     def acquire_free(self, resource: str, amount: int) -> AcquireFreeResult:
@@ -4109,7 +5387,9 @@ class Leases:
         when its process start identity, parent relation and account can be
         verified. A failed or unsupported verification returns unverifiable and
         keeps conservative reservation accounting. One process may bind to one
-        live lease."""
+        live lease. The caller's own PID binds the lease to the caller's process
+        instead: it lives as long as that process and credits no usage, and one
+        caller may bind each lease it holds."""
         raise NotImplementedError
 
     def label(self, lease: str, text: str) -> LeaseChangeResult:
@@ -4119,6 +5399,21 @@ class Leases:
         authority. An empty text clears it, and a reader then shows the
         program's name. applied false retains the idempotent result for a lease
         not held by the caller."""
+        raise NotImplementedError
+
+    def add_borrower(self, holding: str, borrower_lease: str, borrower_program: str) -> GroupChangeResult:
+        """Record that borrower_lease, a lease held by borrower_program as rights
+        names it, uses memory the bound caller's own lease holding holds
+        (RES-L11)."""
+        raise NotImplementedError
+
+    def remove_borrower(self, holding: str, borrower_lease: str) -> GroupChangeResult:
+        """End that record. A lease that is no group member reads applied."""
+        raise NotImplementedError
+
+    def yield_borrowers(self, holding: str, reason: str) -> GroupChangeResult:
+        """Ask every borrower of the caller's holding to yield its lease (RES-L3),
+        with reason in the record."""
         raise NotImplementedError
 
 
@@ -4140,8 +5435,7 @@ class LeasesClient(Leases):
         _args.wait_ms = wait_ms
         _arguments = _service_encode(_write_oa_leases_acquire_for_arguments, _args, 1)
         _service_decode(_read_oa_leases_acquire_for_arguments, _arguments, 1)
-        _request = _service_request("abstraction.resource/leases@1", "AcquireFor", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.resource/leases@1", "AcquireFor")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.resource/leases@1", "AcquireFor", _arguments), "abstraction.resource/leases@1", "AcquireFor")
         _result = _service_decode(_read_oa_leases_acquire_for_result, _payload, 1)
         if (_result.value.outcome == "acquired") != (_result.value.lease is not None):
             raise ServiceError("invalid_result", "")
@@ -4157,11 +5451,42 @@ class LeasesClient(Leases):
         _args.wait_ms = wait_ms
         _arguments = _service_encode(_write_oa_leases_acquire_arguments, _args, 1)
         _service_decode(_read_oa_leases_acquire_arguments, _arguments, 1)
-        _request = _service_request("abstraction.resource/leases@1", "Acquire", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.resource/leases@1", "Acquire")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.resource/leases@1", "Acquire", _arguments), "abstraction.resource/leases@1", "Acquire")
         _result = _service_decode(_read_oa_leases_acquire_result, _payload, 1)
         if (_result.value.outcome == "acquired") != (_result.value.lease is not None):
             raise ServiceError("invalid_result", "")
+        return _result.value
+
+    def acquire_request(self, request: str, resource: str, amount: int, wait_ms: int) -> AcquireResult:
+        _service_check("string", request)
+        _service_check("string", resource)
+        _service_check("i64", amount)
+        _service_check("i64", wait_ms)
+        _args = _LeasesAcquireRequestArguments()
+        _args.request = request
+        _args.resource = resource
+        _args.amount = amount
+        _args.wait_ms = wait_ms
+        _arguments = _service_encode(_write_oa_leases_acquire_request_arguments, _args, 1)
+        _service_decode(_read_oa_leases_acquire_request_arguments, _arguments, 1)
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.resource/leases@1", "AcquireRequest", _arguments), "abstraction.resource/leases@1", "AcquireRequest")
+        _result = _service_decode(_read_oa_leases_acquire_request_result, _payload, 1)
+        if (_result.value.outcome == "acquired") != (_result.value.lease is not None):
+            raise ServiceError("invalid_result", "")
+        return _result.value
+
+    def observe_pending(self, request: str, revision: int, wait_ms: int) -> PendingAcquire:
+        _service_check("string", request)
+        _service_check("i64", revision)
+        _service_check("i64", wait_ms)
+        _args = _LeasesObservePendingArguments()
+        _args.request = request
+        _args.revision = revision
+        _args.wait_ms = wait_ms
+        _arguments = _service_encode(_write_oa_leases_observe_pending_arguments, _args, 1)
+        _service_decode(_read_oa_leases_observe_pending_arguments, _arguments, 1)
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.resource/leases@1", "ObservePending", _arguments), "abstraction.resource/leases@1", "ObservePending")
+        _result = _service_decode(_read_oa_leases_observe_pending_result, _payload, 1)
         return _result.value
 
     def acquire_free(self, resource: str, amount: int) -> AcquireFreeResult:
@@ -4172,8 +5497,7 @@ class LeasesClient(Leases):
         _args.amount = amount
         _arguments = _service_encode(_write_oa_leases_acquire_free_arguments, _args, 1)
         _service_decode(_read_oa_leases_acquire_free_arguments, _arguments, 1)
-        _request = _service_request("abstraction.resource/leases@1", "AcquireFree", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.resource/leases@1", "AcquireFree")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.resource/leases@1", "AcquireFree", _arguments), "abstraction.resource/leases@1", "AcquireFree")
         _result = _service_decode(_read_oa_leases_acquire_free_result, _payload, 1)
         if (_result.value.outcome == "acquired") != (_result.value.lease is not None):
             raise ServiceError("invalid_result", "")
@@ -4185,8 +5509,7 @@ class LeasesClient(Leases):
         _args.lease = lease
         _arguments = _service_encode(_write_oa_leases_renew_arguments, _args, 1)
         _service_decode(_read_oa_leases_renew_arguments, _arguments, 1)
-        _request = _service_request("abstraction.resource/leases@1", "Renew", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.resource/leases@1", "Renew")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.resource/leases@1", "Renew", _arguments), "abstraction.resource/leases@1", "Renew")
         _result = _service_decode(_read_oa_leases_renew_result, _payload, 1)
         if (_result.value.outcome == "ok") != (_result.value.change is not None):
             raise ServiceError("invalid_result", "")
@@ -4198,8 +5521,7 @@ class LeasesClient(Leases):
         _args.lease = lease
         _arguments = _service_encode(_write_oa_leases_release_arguments, _args, 1)
         _service_decode(_read_oa_leases_release_arguments, _arguments, 1)
-        _request = _service_request("abstraction.resource/leases@1", "Release", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.resource/leases@1", "Release")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.resource/leases@1", "Release", _arguments), "abstraction.resource/leases@1", "Release")
         _result = _service_decode(_read_oa_leases_release_result, _payload, 1)
         if (_result.value.outcome == "ok") != (_result.value.change is not None):
             raise ServiceError("invalid_result", "")
@@ -4213,8 +5535,7 @@ class LeasesClient(Leases):
         _args.wait_ms = wait_ms
         _arguments = _service_encode(_write_oa_leases_observe_arguments, _args, 1)
         _service_decode(_read_oa_leases_observe_arguments, _arguments, 1)
-        _request = _service_request("abstraction.resource/leases@1", "Observe", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.resource/leases@1", "Observe")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.resource/leases@1", "Observe", _arguments), "abstraction.resource/leases@1", "Observe")
         _result = _service_decode(_read_oa_leases_observe_result, _payload, 1)
         if (_result.value.outcome == "ok") != (_result.value.page is not None):
             raise ServiceError("invalid_result", "")
@@ -4230,8 +5551,7 @@ class LeasesClient(Leases):
         _args.reason = reason
         _arguments = _service_encode(_write_oa_leases_answer_arguments, _args, 1)
         _service_decode(_read_oa_leases_answer_arguments, _arguments, 1)
-        _request = _service_request("abstraction.resource/leases@1", "Answer", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.resource/leases@1", "Answer")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.resource/leases@1", "Answer", _arguments), "abstraction.resource/leases@1", "Answer")
         _result = _service_decode(_read_oa_leases_answer_result, _payload, 1)
         if (_result.value.outcome == "ok") != (_result.value.answer is not None):
             raise ServiceError("invalid_result", "")
@@ -4245,8 +5565,7 @@ class LeasesClient(Leases):
         _args.pid = pid
         _arguments = _service_encode(_write_oa_leases_bind_process_arguments, _args, 1)
         _service_decode(_read_oa_leases_bind_process_arguments, _arguments, 1)
-        _request = _service_request("abstraction.resource/leases@1", "BindProcess", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.resource/leases@1", "BindProcess")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.resource/leases@1", "BindProcess", _arguments), "abstraction.resource/leases@1", "BindProcess")
         _result = _service_decode(_read_oa_leases_bind_process_result, _payload, 1)
         return _result.value
 
@@ -4258,12 +5577,347 @@ class LeasesClient(Leases):
         _args.text = text
         _arguments = _service_encode(_write_oa_leases_label_arguments, _args, 1)
         _service_decode(_read_oa_leases_label_arguments, _arguments, 1)
-        _request = _service_request("abstraction.resource/leases@1", "Label", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.resource/leases@1", "Label")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.resource/leases@1", "Label", _arguments), "abstraction.resource/leases@1", "Label")
         _result = _service_decode(_read_oa_leases_label_result, _payload, 1)
         if (_result.value.outcome == "ok") != (_result.value.change is not None):
             raise ServiceError("invalid_result", "")
         return _result.value
+
+    def add_borrower(self, holding: str, borrower_lease: str, borrower_program: str) -> GroupChangeResult:
+        _service_check("string", holding)
+        _service_check("string", borrower_lease)
+        _service_check("string", borrower_program)
+        _args = _LeasesAddBorrowerArguments()
+        _args.holding = holding
+        _args.borrower_lease = borrower_lease
+        _args.borrower_program = borrower_program
+        _arguments = _service_encode(_write_oa_leases_add_borrower_arguments, _args, 1)
+        _service_decode(_read_oa_leases_add_borrower_arguments, _arguments, 1)
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.resource/leases@1", "AddBorrower", _arguments), "abstraction.resource/leases@1", "AddBorrower")
+        _result = _service_decode(_read_oa_leases_add_borrower_result, _payload, 1)
+        return _result.value
+
+    def remove_borrower(self, holding: str, borrower_lease: str) -> GroupChangeResult:
+        _service_check("string", holding)
+        _service_check("string", borrower_lease)
+        _args = _LeasesRemoveBorrowerArguments()
+        _args.holding = holding
+        _args.borrower_lease = borrower_lease
+        _arguments = _service_encode(_write_oa_leases_remove_borrower_arguments, _args, 1)
+        _service_decode(_read_oa_leases_remove_borrower_arguments, _arguments, 1)
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.resource/leases@1", "RemoveBorrower", _arguments), "abstraction.resource/leases@1", "RemoveBorrower")
+        _result = _service_decode(_read_oa_leases_remove_borrower_result, _payload, 1)
+        return _result.value
+
+    def yield_borrowers(self, holding: str, reason: str) -> GroupChangeResult:
+        _service_check("string", holding)
+        _service_check("string", reason)
+        _args = _LeasesYieldBorrowersArguments()
+        _args.holding = holding
+        _args.reason = reason
+        _arguments = _service_encode(_write_oa_leases_yield_borrowers_arguments, _args, 1)
+        _service_decode(_read_oa_leases_yield_borrowers_arguments, _arguments, 1)
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.resource/leases@1", "YieldBorrowers", _arguments), "abstraction.resource/leases@1", "YieldBorrowers")
+        _result = _service_decode(_read_oa_leases_yield_borrowers_result, _payload, 1)
+        return _result.value
+
+
+class LeasesDispatcher:
+    """Answers abstraction.resource/leases@1 frames with handler, an object with Leases's methods.
+
+    Every argument is decoded and validated before the handler is called.
+    A handler's ServiceError becomes the reply's code and message; any other
+    exception reads internal and is written to standard error, and a
+    result the contract refuses reads invalid_result. A handler method
+    ready() returning (bool, str), and describe_metadata() returning
+    (guarantees, capabilities), feed endpoint@1 Describe.
+    """
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def service_contract(self):
+        """The wire name serve_endpoint routes this dispatcher's frames by."""
+        return "abstraction.resource/leases@1"
+
+    def describe_service(self):
+        """(contract, ready, why) as abstraction.facade/endpoint@1 Describe lists it."""
+        ready = getattr(self.handler, "ready", None)
+        if ready is None:
+            return "abstraction.resource/leases@1", True, ""
+        ok, why = ready()
+        return "abstraction.resource/leases@1", bool(ok), "" if ok else why
+
+    def describe_service_metadata(self):
+        """The handler's optional (guarantees, capabilities) display facts."""
+        metadata = getattr(self.handler, "describe_metadata", None)
+        return metadata() if metadata is not None else ([], {})
+
+    def write_frame(self, frame):
+        request = _service_payload(frame)
+        if request.service != "abstraction.resource/leases@1":
+            raise DispatchError("unknown_service")
+        if request.method == "AcquireFor":
+            raise DispatchError("wrong_mode")
+        if request.method == "Acquire":
+            raise DispatchError("wrong_mode")
+        if request.method == "AcquireRequest":
+            raise DispatchError("wrong_mode")
+        if request.method == "ObservePending":
+            raise DispatchError("wrong_mode")
+        if request.method == "AcquireFree":
+            raise DispatchError("wrong_mode")
+        if request.method == "Renew":
+            raise DispatchError("wrong_mode")
+        if request.method == "Release":
+            raise DispatchError("wrong_mode")
+        if request.method == "Observe":
+            raise DispatchError("wrong_mode")
+        if request.method == "Answer":
+            raise DispatchError("wrong_mode")
+        if request.method == "BindProcess":
+            raise DispatchError("wrong_mode")
+        if request.method == "Label":
+            raise DispatchError("wrong_mode")
+        if request.method == "AddBorrower":
+            raise DispatchError("wrong_mode")
+        if request.method == "RemoveBorrower":
+            raise DispatchError("wrong_mode")
+        if request.method == "YieldBorrowers":
+            raise DispatchError("wrong_mode")
+        raise DispatchError("unknown_method")
+
+    def exchange_frame(self, frame, closed=None):
+        """Answers frame. closed, a threading.Event the receiver sets when the
+        caller's connection closes, and the frame's timeout_ms make the
+        CallContext the handler reads through call_context()."""
+        request = _service_payload(frame)
+        if request.service == "abstraction.facade/endpoint@1":
+            return _describe_endpoint(request, "", "", (self,))
+        if request.service != "abstraction.resource/leases@1":
+            return _service_reply(request, "", DispatchError("unknown_service"))
+        token = _CALL.set(_call_context(request, closed))
+        try:
+            if request.method == "AcquireFor":
+                args = _service_decode(_read_oa_leases_acquire_for_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_acquire_for(args))
+            if request.method == "Acquire":
+                args = _service_decode(_read_oa_leases_acquire_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_acquire(args))
+            if request.method == "AcquireRequest":
+                args = _service_decode(_read_oa_leases_acquire_request_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_acquire_request(args))
+            if request.method == "ObservePending":
+                args = _service_decode(_read_oa_leases_observe_pending_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_observe_pending(args))
+            if request.method == "AcquireFree":
+                args = _service_decode(_read_oa_leases_acquire_free_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_acquire_free(args))
+            if request.method == "Renew":
+                args = _service_decode(_read_oa_leases_renew_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_renew(args))
+            if request.method == "Release":
+                args = _service_decode(_read_oa_leases_release_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_release(args))
+            if request.method == "Observe":
+                args = _service_decode(_read_oa_leases_observe_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_observe(args))
+            if request.method == "Answer":
+                args = _service_decode(_read_oa_leases_answer_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_answer(args))
+            if request.method == "BindProcess":
+                args = _service_decode(_read_oa_leases_bind_process_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_bind_process(args))
+            if request.method == "Label":
+                args = _service_decode(_read_oa_leases_label_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_label(args))
+            if request.method == "AddBorrower":
+                args = _service_decode(_read_oa_leases_add_borrower_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_add_borrower(args))
+            if request.method == "RemoveBorrower":
+                args = _service_decode(_read_oa_leases_remove_borrower_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_remove_borrower(args))
+            if request.method == "YieldBorrowers":
+                args = _service_decode(_read_oa_leases_yield_borrowers_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_yield_borrowers(args))
+            raise DispatchError("unknown_method")
+        except (ServiceError, DispatchError, Refusal) as error:
+            failure = error
+        finally:
+            _CALL.reset(token)
+        return _service_reply(request, "", failure)
+
+    def _invoke_acquire_for(self, args):
+        try:
+            result = self.handler.acquire_for(args.subject, args.resource, args.amount, args.wait_ms)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.resource/leases@1", "AcquireFor")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_LeasesAcquireForResult, _write_oa_leases_acquire_for_result, _read_oa_leases_acquire_for_result, "AcquireResult", result)
+        if (result.outcome == "acquired") != (result.lease is not None):
+            raise ServiceError("invalid_result", "")
+        return payload
+
+    def _invoke_acquire(self, args):
+        try:
+            result = self.handler.acquire(args.resource, args.amount, args.wait_ms)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.resource/leases@1", "Acquire")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_LeasesAcquireResult, _write_oa_leases_acquire_result, _read_oa_leases_acquire_result, "AcquireResult", result)
+        if (result.outcome == "acquired") != (result.lease is not None):
+            raise ServiceError("invalid_result", "")
+        return payload
+
+    def _invoke_acquire_request(self, args):
+        try:
+            result = self.handler.acquire_request(args.request, args.resource, args.amount, args.wait_ms)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.resource/leases@1", "AcquireRequest")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_LeasesAcquireRequestResult, _write_oa_leases_acquire_request_result, _read_oa_leases_acquire_request_result, "AcquireResult", result)
+        if (result.outcome == "acquired") != (result.lease is not None):
+            raise ServiceError("invalid_result", "")
+        return payload
+
+    def _invoke_observe_pending(self, args):
+        try:
+            result = self.handler.observe_pending(args.request, args.revision, args.wait_ms)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.resource/leases@1", "ObservePending")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_LeasesObservePendingResult, _write_oa_leases_observe_pending_result, _read_oa_leases_observe_pending_result, "PendingAcquire", result)
+        return payload
+
+    def _invoke_acquire_free(self, args):
+        try:
+            result = self.handler.acquire_free(args.resource, args.amount)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.resource/leases@1", "AcquireFree")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_LeasesAcquireFreeResult, _write_oa_leases_acquire_free_result, _read_oa_leases_acquire_free_result, "AcquireFreeResult", result)
+        if (result.outcome == "acquired") != (result.lease is not None):
+            raise ServiceError("invalid_result", "")
+        return payload
+
+    def _invoke_renew(self, args):
+        try:
+            result = self.handler.renew(args.lease)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.resource/leases@1", "Renew")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_LeasesRenewResult, _write_oa_leases_renew_result, _read_oa_leases_renew_result, "LeaseChangeResult", result)
+        if (result.outcome == "ok") != (result.change is not None):
+            raise ServiceError("invalid_result", "")
+        return payload
+
+    def _invoke_release(self, args):
+        try:
+            result = self.handler.release(args.lease)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.resource/leases@1", "Release")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_LeasesReleaseResult, _write_oa_leases_release_result, _read_oa_leases_release_result, "LeaseChangeResult", result)
+        if (result.outcome == "ok") != (result.change is not None):
+            raise ServiceError("invalid_result", "")
+        return payload
+
+    def _invoke_observe(self, args):
+        try:
+            result = self.handler.observe(args.cursor, args.wait_ms)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.resource/leases@1", "Observe")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_LeasesObserveResult, _write_oa_leases_observe_result, _read_oa_leases_observe_result, "ObserveResult", result)
+        if (result.outcome == "ok") != (result.page is not None):
+            raise ServiceError("invalid_result", "")
+        return payload
+
+    def _invoke_answer(self, args):
+        try:
+            result = self.handler.answer(args.request, args.answer, args.reason)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.resource/leases@1", "Answer")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_LeasesAnswerResult, _write_oa_leases_answer_result, _read_oa_leases_answer_result, "AnswerCallResult", result)
+        if (result.outcome == "ok") != (result.answer is not None):
+            raise ServiceError("invalid_result", "")
+        return payload
+
+    def _invoke_bind_process(self, args):
+        try:
+            result = self.handler.bind_process(args.lease, args.pid)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.resource/leases@1", "BindProcess")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_LeasesBindProcessResult, _write_oa_leases_bind_process_result, _read_oa_leases_bind_process_result, "ProcessBindResult", result)
+        return payload
+
+    def _invoke_label(self, args):
+        try:
+            result = self.handler.label(args.lease, args.text)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.resource/leases@1", "Label")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_LeasesLabelResult, _write_oa_leases_label_result, _read_oa_leases_label_result, "LeaseChangeResult", result)
+        if (result.outcome == "ok") != (result.change is not None):
+            raise ServiceError("invalid_result", "")
+        return payload
+
+    def _invoke_add_borrower(self, args):
+        try:
+            result = self.handler.add_borrower(args.holding, args.borrower_lease, args.borrower_program)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.resource/leases@1", "AddBorrower")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_LeasesAddBorrowerResult, _write_oa_leases_add_borrower_result, _read_oa_leases_add_borrower_result, "GroupChangeResult", result)
+        return payload
+
+    def _invoke_remove_borrower(self, args):
+        try:
+            result = self.handler.remove_borrower(args.holding, args.borrower_lease)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.resource/leases@1", "RemoveBorrower")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_LeasesRemoveBorrowerResult, _write_oa_leases_remove_borrower_result, _read_oa_leases_remove_borrower_result, "GroupChangeResult", result)
+        return payload
+
+    def _invoke_yield_borrowers(self, args):
+        try:
+            result = self.handler.yield_borrowers(args.holding, args.reason)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.resource/leases@1", "YieldBorrowers")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_LeasesYieldBorrowersResult, _write_oa_leases_yield_borrowers_result, _read_oa_leases_yield_borrowers_result, "GroupChangeResult", result)
+        return payload
 
 
 def _write_oa_imported0(out, v, depth):
@@ -4303,6 +5957,7 @@ _NAMED_RECORDS = {
     "Lease": (Lease, [("id", "string", "never"), ("resource", "string", "never"), ("amount", "i64", "never"), ("since", "string", "never"), ("renew_by", "string", "never"), ]),
     "YieldRecord": (YieldRecord, [("holder", "string", "never"), ("amount", "i64", "never"), ("answer", "string", "never"), ("took_ms", "i64", "never"), ]),
     "AcquireResult": (AcquireResult, [("outcome", "enum", "never"), ("lease", "Lease", "absent"), ("asked", "list<YieldRecord>", "never"), ]),
+    "PendingAcquire": (PendingAcquire, [("outcome", "enum", "never"), ("word", "string", "never"), ("revision", "i64", "never"), ]),
     "AcquireFreeResult": (AcquireFreeResult, [("outcome", "enum", "never"), ("lease", "Lease", "absent"), ("asked", "list<YieldRecord>", "never"), ]),
     "YieldRequest": (YieldRequest, [("id", "string", "never"), ("resource", "string", "never"), ("amount", "i64", "never"), ("reason", "string", "never"), ("at", "string", "never"), ("lease", "string", "never"), ]),
     "YieldPage": (YieldPage, [("requests", "list<YieldRequest>", "never"), ("next", "string", "never"), ]),
@@ -4312,6 +5967,7 @@ _NAMED_RECORDS = {
     "LeaseChange": (LeaseChange, [("applied", "bool", "never"), ("lease", "Lease", "absent"), ]),
     "LeaseChangeResult": (LeaseChangeResult, [("outcome", "enum", "never"), ("change", "LeaseChange", "absent"), ]),
     "ProcessBindResult": (ProcessBindResult, [("outcome", "enum", "never"), ]),
+    "GroupChangeResult": (GroupChangeResult, [("outcome", "enum", "never"), ("borrowers", "i64", "never"), ]),
 }
 
 
@@ -4398,6 +6054,10 @@ def _check_acquire_result(v, depth=0, limit=_DEPTH_LIMIT):
     _named_check("AcquireResult", v, depth, min(limit, _DEPTH_LIMIT))
 
 
+def _check_pending_acquire(v, depth=0, limit=_DEPTH_LIMIT):
+    _named_check("PendingAcquire", v, depth, min(limit, _DEPTH_LIMIT))
+
+
 def _check_acquire_free_result(v, depth=0, limit=_DEPTH_LIMIT):
     _named_check("AcquireFreeResult", v, depth, min(limit, _DEPTH_LIMIT))
 
@@ -4432,6 +6092,10 @@ def _check_lease_change_result(v, depth=0, limit=_DEPTH_LIMIT):
 
 def _check_process_bind_result(v, depth=0, limit=_DEPTH_LIMIT):
     _named_check("ProcessBindResult", v, depth, min(limit, _DEPTH_LIMIT))
+
+
+def _check_group_change_result(v, depth=0, limit=_DEPTH_LIMIT):
+    _named_check("GroupChangeResult", v, depth, min(limit, _DEPTH_LIMIT))
 
 
 def _decode_holder_at(data, depth, limit):
@@ -4706,6 +6370,41 @@ def encode_acquire_result(v):
 
 def decode_acquire_result(data):
     v, n = _decode_acquire_result_at(data, 0, _DEPTH_LIMIT)
+    r = _Reader(bytes(data))
+    r.pos = n
+    r.ws()
+    if r.pos != len(r.buf):
+        raise r.refuse("trailing_bytes")
+    return v
+
+
+def _decode_pending_acquire_at(data, depth, limit):
+    r = _Reader(bytes(data))
+    if depth < 0 or limit < 1:
+        raise r.refuse("depth_exceeded")
+    r.depth = depth
+    r.limit = min(limit, _DEPTH_LIMIT)
+    r.ws()
+    v = _read_pending_acquire(r)
+    return v, r.pos
+
+
+def _encode_pending_acquire_at(v, depth):
+    if depth < 0 or depth >= _DEPTH_LIMIT:
+        raise _Reader(b"").refuse("depth_exceeded")
+    _check_pending_acquire(v, depth, _DEPTH_LIMIT)
+    out = bytearray()
+    _write_pending_acquire(out, v, depth)
+    _decode_pending_acquire_at(out, depth, _DEPTH_LIMIT)
+    return bytes(out)
+
+
+def encode_pending_acquire(v):
+    return _encode_pending_acquire_at(v, 0) + "\n".encode()
+
+
+def decode_pending_acquire(data):
+    v, n = _decode_pending_acquire_at(data, 0, _DEPTH_LIMIT)
     r = _Reader(bytes(data))
     r.pos = n
     r.ws()
@@ -5021,6 +6720,41 @@ def encode_process_bind_result(v):
 
 def decode_process_bind_result(data):
     v, n = _decode_process_bind_result_at(data, 0, _DEPTH_LIMIT)
+    r = _Reader(bytes(data))
+    r.pos = n
+    r.ws()
+    if r.pos != len(r.buf):
+        raise r.refuse("trailing_bytes")
+    return v
+
+
+def _decode_group_change_result_at(data, depth, limit):
+    r = _Reader(bytes(data))
+    if depth < 0 or limit < 1:
+        raise r.refuse("depth_exceeded")
+    r.depth = depth
+    r.limit = min(limit, _DEPTH_LIMIT)
+    r.ws()
+    v = _read_group_change_result(r)
+    return v, r.pos
+
+
+def _encode_group_change_result_at(v, depth):
+    if depth < 0 or depth >= _DEPTH_LIMIT:
+        raise _Reader(b"").refuse("depth_exceeded")
+    _check_group_change_result(v, depth, _DEPTH_LIMIT)
+    out = bytearray()
+    _write_group_change_result(out, v, depth)
+    _decode_group_change_result_at(out, depth, _DEPTH_LIMIT)
+    return bytes(out)
+
+
+def encode_group_change_result(v):
+    return _encode_group_change_result_at(v, 0) + "\n".encode()
+
+
+def decode_group_change_result(data):
+    v, n = _decode_group_change_result_at(data, 0, _DEPTH_LIMIT)
     r = _Reader(bytes(data))
     r.pos = n
     r.ws()

@@ -7,41 +7,16 @@ pub use abstraction_frame::FrameTransport;
 pub mod wire;
 
 pub use wire::{
-    service_error_code, AcquireOutcome, AcquireResult, AnswerResult, CallError, Evidence, Holder,
-    Lease, LeaseChange, Refusal, ResourceCallOutcome, ResourceList, ResourceState, ServiceError, YieldAnswer,
-    YieldPage, YieldRecord, YieldRequest, KNOWN_RESOURCES, RESOURCE_ERROR_CODES,
+    service_error_code, AcquireOutcome, AcquireResult, AnswerCallResult, AnswerResult, CallError, Evidence,
+    Holder, HoldersResult, Lease, LeaseChange, LeaseChangeResult, ObserveResult, Refusal, ResourceCallOutcome,
+    ResourceList, ResourceState, ResourcesResult, ServiceError, YieldAnswer, YieldPage, YieldRecord,
+    YieldRequest, KNOWN_RESOURCES, RESOURCE_ERROR_CODES,
 };
 
-/// Names the endpoint for a caller that resolves nothing. Table and leases are
-/// the one running service, on the endpoint the Go client names
-/// resource-table-v1 (go/client/client.go DefaultEndpoint); the frame's
-/// service field, not the endpoint, selects the profile.
-pub const ENV_ENDPOINT: &str = "ABSTRACTION_RESOURCE_ENDPOINT";
-
-/// The explicit endpoint override, when set and non-empty. Discovering the
-/// installed runtime's endpoint when no override is set is left to the
-/// transport the application supplies, as in the Go client's DefaultEndpoint.
-pub fn env_endpoint() -> Option<String> {
-    std::env::var(ENV_ENDPOINT).ok().filter(|s| !s.is_empty())
-}
-
-// Keep the compact client data API while retaining typed refusal codes from
-// service reply envelopes. The payload exists exactly for ok.
-fn reply_data<T, E>(operation: &'static str, outcome: ResourceCallOutcome, data: Option<T>) -> Result<T, CallError<E>> {
-    // The generated RPC client already validated the result postcondition.
-    if outcome == ResourceCallOutcome::Ok {
-        return Ok(data.expect("generated service result postcondition"));
-    }
-    let code = match outcome {
-        ResourceCallOutcome::Unavailable => "policy_unavailable",
-        ResourceCallOutcome::Invalid => "invalid_request",
-        _ => outcome.as_str(),
-    };
-    Err(CallError::Service(ServiceError {
-        code: code.into(),
-        message: format!("{operation} outcome {}", outcome.as_str()),
-    }))
-}
+// Table and leases are the one running service on one endpoint, which the
+// caller resolves or supplies with its transport; the frame's service field
+// selects the profile. A call returns the generated result, and the caller
+// reads its outcome: only ok carries data.
 
 /// Read-only: who holds how much of a scarce resource on this machine,
 /// verified by the instrument or claimed by the holder (CONTRACT.md
@@ -61,10 +36,9 @@ impl<T> TableClient<T> {
 
 impl<T: FrameTransport> TableClient<T> {
     /// The resources this machine's instrument and adapters can report.
-    pub fn resources(&self) -> Result<ResourceList, CallError<T::Error>> {
+    pub fn resources(&self) -> Result<ResourcesResult, CallError<T::Error>> {
         use wire::Table;
-        let reply = wire::TableClient::new(&self.transport).resources()?;
-        reply_data("Resources", reply.outcome, reply.list)
+        wire::TableClient::new(&self.transport).resources()
     }
     /// Who holds resource now. fresh reads the instrument again; otherwise the
     /// last sample within its age bound (RES-T2). Gated by
@@ -75,10 +49,9 @@ impl<T: FrameTransport> TableClient<T> {
         &self,
         resource: impl Into<String>,
         fresh: bool,
-    ) -> Result<ResourceState, CallError<T::Error>> {
+    ) -> Result<HoldersResult, CallError<T::Error>> {
         use wire::Table;
-        let reply = wire::TableClient::new(&self.transport).holders(resource.into(), fresh)?;
-        reply_data("Holders", reply.outcome, reply.state)
+        wire::TableClient::new(&self.transport).holders(resource.into(), fresh)
     }
 }
 
@@ -113,16 +86,14 @@ impl<T: FrameTransport> LeasesClient<T> {
         wire::LeasesClient::new(&self.transport).acquire(resource.into(), amount, wait_ms)
     }
     /// Extends renew_by of the bound caller's own lease.
-    pub fn renew(&self, lease: impl Into<String>) -> Result<LeaseChange, CallError<T::Error>> {
+    pub fn renew(&self, lease: impl Into<String>) -> Result<LeaseChangeResult, CallError<T::Error>> {
         use wire::Leases;
-        let reply = wire::LeasesClient::new(&self.transport).renew(lease.into())?;
-        reply_data("Renew", reply.outcome, reply.change)
+        wire::LeasesClient::new(&self.transport).renew(lease.into())
     }
     /// Ends the bound caller's own lease now.
-    pub fn release(&self, lease: impl Into<String>) -> Result<LeaseChange, CallError<T::Error>> {
+    pub fn release(&self, lease: impl Into<String>) -> Result<LeaseChangeResult, CallError<T::Error>> {
         use wire::Leases;
-        let reply = wire::LeasesClient::new(&self.transport).release(lease.into())?;
-        reply_data("Release", reply.outcome, reply.change)
+        wire::LeasesClient::new(&self.transport).release(lease.into())
     }
     /// Names what the bound caller's own lease holds, as app: model, for a
     /// person reading the machine's memory. At most 200 bytes on one line;
@@ -131,10 +102,9 @@ impl<T: FrameTransport> LeasesClient<T> {
         &self,
         lease: impl Into<String>,
         text: impl Into<String>,
-    ) -> Result<LeaseChange, CallError<T::Error>> {
+    ) -> Result<LeaseChangeResult, CallError<T::Error>> {
         use wire::Leases;
-        let reply = wire::LeasesClient::new(&self.transport).label(lease.into(), text.into())?;
-        reply_data("Label", reply.outcome, reply.change)
+        wire::LeasesClient::new(&self.transport).label(lease.into(), text.into())
     }
     /// Yield requests addressed to the bound caller since cursor, waiting up
     /// to wait_ms (0..30000) for one.
@@ -142,10 +112,9 @@ impl<T: FrameTransport> LeasesClient<T> {
         &self,
         cursor: impl Into<String>,
         wait_ms: i64,
-    ) -> Result<YieldPage, CallError<T::Error>> {
+    ) -> Result<ObserveResult, CallError<T::Error>> {
         use wire::Leases;
-        let reply = wire::LeasesClient::new(&self.transport).observe(cursor.into(), wait_ms)?;
-        reply_data("Observe", reply.outcome, reply.page)
+        wire::LeasesClient::new(&self.transport).observe(cursor.into(), wait_ms)
     }
     /// Records the bound caller's answer to one yield request. yielded is
     /// confirmed against the instrument before the asker is told (RES-L3).
@@ -154,10 +123,9 @@ impl<T: FrameTransport> LeasesClient<T> {
         request: impl Into<String>,
         answer: YieldAnswer,
         reason: impl Into<String>,
-    ) -> Result<AnswerResult, CallError<T::Error>> {
+    ) -> Result<AnswerCallResult, CallError<T::Error>> {
         use wire::Leases;
-        let reply = wire::LeasesClient::new(&self.transport).answer(request.into(), answer, reason.into())?;
-        reply_data("Answer", reply.outcome, reply.answer)
+        wire::LeasesClient::new(&self.transport).answer(request.into(), answer, reason.into())
     }
 }
 

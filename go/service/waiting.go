@@ -1,71 +1,18 @@
 package service
 
-import (
-	"strings"
-	"unicode/utf8"
-
-	"github.com/openabstractions/abstraction-identity"
-)
+import "strings"
 
 // WaitingHeldBy begins the waiting word resource registers in job's
 // waiting-word catalogue for an acquire that waits on a holder's yield: the
-// family card, the word held_by, then the holder's program (JOB-A15, RES-L8).
-// Resource owns the word; job prints it.
+// family card, then the word held_by (JOB-A15, RES-L8). Resource owns the
+// word; job prints it.
 const WaitingHeldBy = "card:held_by:"
 
-// maxWaitingWord is JOB-A15's bound on a waiting word.
-const maxWaitingWord = 64
-
-// publisherIDLength is the length of the publisher id that ends a package
-// family name, <Name>_<PublisherId> (identity.PackageFamily).
-const publisherIDLength = 13
-
-// heldBy names the holder's program in the waiting word (RES-L8). The table
-// names a program by its image path or its package family:
-//
-//   - an image path reads as its base name, without the extension only when
-//     that is Windows' .exe, so /usr/bin/python3.12 stays python3.12;
-//   - a package family, with or without identity's msix: prefix, reads as its
-//     package name, without the publisher id.
-//
-// The name is lowercased, every character JOB-A15 does not allow, ':'
-// included, is written '_', and it is cut so the word stays within 64 bytes.
-func heldBy(program string) string {
-	name := program
-	switch {
-	case strings.ContainsAny(name, `/\`):
-		name = name[strings.LastIndexAny(name, `/\`)+1:]
-		if len(name) > len(".exe") && strings.EqualFold(name[len(name)-len(".exe"):], ".exe") {
-			name = name[:len(name)-len(".exe")]
-		}
-	default:
-		name = strings.TrimPrefix(name, identity.PackagedProgramPrefix)
-		if i := strings.LastIndexByte(name, '_'); i > 0 && len(name)-i-1 == publisherIDLength {
-			name = name[:i]
-		}
-	}
-	var b strings.Builder
-	for len(name) > 0 {
-		r, size := utf8.DecodeRuneInString(name)
-		name = name[size:]
-		switch {
-		case r >= 'A' && r <= 'Z':
-			b.WriteRune(r + ('a' - 'A'))
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '_', r == '-', r == '.':
-			b.WriteRune(r)
-		default:
-			b.WriteByte('_')
-		}
-	}
-	word := b.String()
-	if word == "" {
-		word = "unknown"
-	}
-	if room := maxWaitingWord - len(WaitingHeldBy); len(word) > room {
-		word = word[:room]
-	}
-	return WaitingHeldBy + word
-}
+// WaitingAnotherApp is the word a waiting app reads: it sees that another
+// app holds the card and never which one. The Panel's Device page names the
+// holder (RES-L8; architect rulings 2026-11-22 RESOURCE-TABLE-PUSH and
+// 2026-11-24 item 44.3).
+const WaitingAnotherApp = WaitingHeldBy + "another-app"
 
 // A waitingWord is the word shared by every Acquire of one asker on one pool
 // that is in its ask loop, and how many such Acquires there are: the word
@@ -81,12 +28,12 @@ func waitingKey(who Subject, pool string) string {
 }
 
 // Waiting is the waiting word of who's acquire of resource while it waits on
-// a holder's yield: card:held_by:<program> naming the holder asked last. It
-// is empty when no acquire of who waits on that resource's pool. The word is
-// set when a yield request goes out and removed when the last waiting
-// acquire of who on that pool returns, so a release clears it with the grant
-// that follows, with no timer. Only card resources carry the word (JOB-A15,
-// RES-L8).
+// another holder's yield: card:held_by:another-app. It is empty when no
+// acquire of who waits on that resource's pool, and while every holder asked
+// is who itself. The word is set when a yield request goes to another
+// holder and removed when the last waiting acquire of who on that pool
+// returns, so a release clears it with the grant that follows, with no
+// timer. Only card resources carry the word (JOB-A15, RES-L8).
 func (b *Book) Waiting(who Subject, resource string) string {
 	key := waitingKey(who, b.table.poolOf(resource))
 	b.mu.Lock()
@@ -126,16 +73,21 @@ func (b *Book) leaveWaitingLocked(who Subject, resource string) {
 	}
 }
 
-// noteWaiting records that who's acquire of resource now waits on program.
-func (b *Book) noteWaiting(who Subject, resource, program string) {
-	if !strings.HasPrefix(resource, cardPrefix) {
+// noteWaiting records that who's acquire of resource now waits on holder.
+// A yield request to who's own other lease names nobody else and leaves the
+// word as it was.
+func (b *Book) noteWaiting(who Subject, resource string, holder Subject) {
+	b.mu.Lock()
+	b.noteWaitingLocked(who, resource, holder)
+	b.mu.Unlock()
+}
+
+// noteWaitingLocked is noteWaiting for a caller that holds the lock.
+func (b *Book) noteWaitingLocked(who Subject, resource string, holder Subject) {
+	if !strings.HasPrefix(resource, cardPrefix) || holder.same(who) {
 		return
 	}
-	word := heldBy(program)
-	key := waitingKey(who, b.table.poolOf(resource))
-	b.mu.Lock()
-	if w := b.words[key]; w != nil {
-		w.word = word
+	if w := b.words[waitingKey(who, b.table.poolOf(resource))]; w != nil {
+		w.word = WaitingAnotherApp
 	}
-	b.mu.Unlock()
 }

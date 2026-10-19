@@ -32,7 +32,6 @@ const (
 	evtRenderEventXML               = 1
 	evtNextBatch                    = 16
 	evtNextTimeoutMs                = 1000
-	waitPollMs                      = 500
 )
 
 // PlatformRecords is this platform's records: on Windows the System,
@@ -73,13 +72,32 @@ func (windowsSource) Watch(ctx context.Context, deliver func(Event)) error {
 	if ev, ok := startupStandby(last, haveLast, boot.At); ok {
 		deliver(ev)
 	}
+	// The wait ends on a record or on ctx's end, signalled through an event
+	// of its own: no timer wakes it.
+	cancelled, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		return fmt.Errorf("CreateEvent: %w", err)
+	}
+	fired := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(fired)
+		//unchecked: a failed SetEvent leaves the watch waiting for its next record
+		windows.SetEvent(cancelled)
+	})
+	defer func() {
+		if !stop() {
+			// The event is being set; the handle closes after it.
+			<-fired
+		}
+		windows.CloseHandle(cancelled)
+	}()
 	for {
 		if ctx.Err() != nil {
 			return nil
 		}
-		state, err := windows.WaitForSingleObject(signal, waitPollMs)
+		state, err := windows.WaitForMultipleObjects([]windows.Handle{signal, cancelled}, false, windows.INFINITE)
 		if err != nil {
-			return fmt.Errorf("WaitForSingleObject: %w", err)
+			return fmt.Errorf("WaitForMultipleObjects: %w", err)
 		}
 		if state != windows.WAIT_OBJECT_0 {
 			continue

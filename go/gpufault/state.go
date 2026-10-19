@@ -1,16 +1,16 @@
 package gpufault
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"os"
 	"path/filepath"
 	"sort"
 	"time"
 
-	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-cas/go"
 )
 
 // stateFile is the quarantine as it is kept across restarts. A driver reset
@@ -22,91 +22,88 @@ type stateFile struct {
 }
 
 const stateVersion = 1
+const stateLimit = 1 << 20
 
 // ErrDamagedQuarantine is a quarantine file that exists and cannot be used:
 // not JSON, another version, or an entry whose key is not its fingerprint's.
 var ErrDamagedQuarantine = errors.New("the quarantine file is damaged")
 
 func loadState(path string) ([]QuarantineEntry, error) {
-	entries, _, err := loadStateStamped(path)
-	return entries, err
+	data, err := readState(path)
+	if err != nil {
+		return nil, err
+	}
+	return decodeState(path, data)
 }
 
-func loadStateStamped(path string) ([]QuarantineEntry, stamp, error) {
+func readState(path string) ([]byte, error) {
 	if path == "" {
-		return nil, stamp{}, nil
+		return nil, nil
 	}
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, stamp{}, nil
+	data, err := cas.ReadLimitContext(context.Background(), path, stateLimit)
+	if errors.Is(err, cas.ErrTooLarge) {
+		return nil, fmt.Errorf("gpufault: %w: %s: %w", ErrDamagedQuarantine, path, err)
 	}
-	if err != nil {
-		return nil, stamp{}, fmt.Errorf("gpufault: reading the quarantine %s: %w", path, err)
-	}
-	defer f.Close()
-	before, _, err := identity.FileStamp(f)
-	if err != nil {
-		return nil, stamp{}, err
-	}
-	return readState(f, stamp{key: before})
+	return data, err
 }
 
-// readState binds parsed bytes and the retained stamp to one held file.
-func readState(f *os.File, before stamp) ([]QuarantineEntry, stamp, error) {
-	data, err := io.ReadAll(f)
-	after, _, stampErr := identity.FileStamp(f)
-	if stampErr != nil || after != before.key {
-		return nil, stamp{}, fmt.Errorf("gpufault: quarantine changed while reading: %v", stampErr)
-	}
-	if err != nil {
-		return nil, before, err
+func decodeState(path string, data []byte) ([]QuarantineEntry, error) {
+	if data == nil {
+		return nil, nil
 	}
 	var state stateFile
 	if err := json.Unmarshal(data, &state); err != nil {
-		return nil, before, fmt.Errorf("gpufault: %w: %s is not JSON: %v", ErrDamagedQuarantine, f.Name(), err)
+		return nil, fmt.Errorf("gpufault: %w: %s is not JSON: %v", ErrDamagedQuarantine, path, err)
 	}
 	if state.Version != stateVersion {
-		return nil, before, fmt.Errorf("gpufault: %w: %s has version %d, not %d", ErrDamagedQuarantine, f.Name(), state.Version, stateVersion)
+		return nil, fmt.Errorf("gpufault: %w: %s has version %d, not %d", ErrDamagedQuarantine, path, state.Version, stateVersion)
 	}
 	for _, e := range state.Entries {
 		if e.Key == "" || e.Key != e.Fingerprint.Key() {
-			return nil, before, fmt.Errorf("gpufault: %w: %s has an entry whose key does not match its fingerprint", ErrDamagedQuarantine, f.Name())
+			return nil, fmt.Errorf("gpufault: %w: %s has an entry whose key does not match its fingerprint", ErrDamagedQuarantine, path)
 		}
 	}
-	return state.Entries, before, nil
+	return state.Entries, nil
 }
 
-// moveAside renames a damaged quarantine file to path.bad-<UTC time> in the
-// same folder, kept for a person to read, and returns the new name.
-func moveAside(path string, now time.Time) (string, error) {
-	aside := path + ".bad-" + now.UTC().Format("20060102T150405.000000000Z")
-	if err := os.Rename(path, aside); err != nil {
-		return "", err
-	}
-	return aside, nil
-}
+// archiveDamagedState uses the native CAS mutation. Tests supply a returned
+// sync error after a real archive completes.
+var archiveDamagedState = cas.SetAside
 
 // openState is loadState that moves a damaged file aside and starts empty:
 // a quarantine a provider cannot read must neither stop the provider nor be
 // lost (RES-G3). moved is where a damaged file went; why is its damage.
-func openState(path string, now time.Time) (entries []QuarantineEntry, seen stamp, moved string, why error, err error) {
-	entries, seen, err = loadStateStamped(path)
-	if err == nil || !errors.Is(err, ErrDamagedQuarantine) {
-		return entries, seen, "", nil, err
+func openState(path string, now time.Time) (entries []QuarantineEntry, data []byte, moved string, why error, err error) {
+	for {
+		data, err = readState(path)
+		if err == nil {
+			entries, err = decodeState(path, data)
+		}
+		if !errors.Is(err, ErrDamagedQuarantine) {
+			return entries, data, "", nil, err
+		}
+		moved, moveErr := archiveDamagedState(path, stateLimit, func(current []byte) bool {
+			_, err := decodeState(path, current)
+			return errors.Is(err, ErrDamagedQuarantine)
+		}, now)
+		if errors.Is(moveErr, cas.ErrChanged) {
+			continue
+		}
+		if moved != "" {
+			return nil, nil, moved, ErrDamagedQuarantine, moveErr
+		}
+		return nil, nil, "", err, fmt.Errorf("gpufault: moving the damaged quarantine %s aside: %w", path, moveErr)
 	}
-	moved, moveErr := moveAside(path, now)
-	if moveErr != nil {
-		return nil, stamp{}, "", err, fmt.Errorf("gpufault: moving the damaged quarantine %s aside: %w", path, moveErr)
-	}
-	return nil, stamp{}, moved, err, nil
 }
 
-// saveLocked writes the quarantine through a temporary file and a rename, so
-// a stop mid-write leaves the previous file whole; g.mu is held.
+// saveLocked replaces the quarantine through the durable CAS writer; g.mu is held.
 func (g *Guard) saveLocked() error {
 	path := g.opts.State
 	if path == "" {
 		return nil
+	}
+	if g.stateDamaged {
+		return ErrDamagedQuarantine
 	}
 	state := stateFile{Version: stateVersion, Entries: make([]QuarantineEntry, 0, len(g.quarantine))}
 	for _, e := range g.quarantine {
@@ -117,40 +114,12 @@ func (g *Guard) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	data = append(data, '\n')
+	if err := cas.ReplaceLimit(path, stateLimit, data); err != nil {
 		return err
 	}
-	temp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	name := temp.Name()
-	if _, err := temp.Write(append(data, '\n')); err != nil {
-		//unchecked: the write failure is the error returned; the partial file is removed below
-		temp.Close()
-		//unchecked: removing the partial temporary file is best effort
-		os.Remove(name)
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		//unchecked: removing the partial temporary file is best effort
-		os.Remove(name)
-		return err
-	}
-	if err := retryQuarantineRename(func() error { return os.Rename(name, path) }); err != nil {
-		//unchecked: removing the unrenamed temporary file is best effort
-		os.Remove(name)
-		return err
-	}
-	// The rename can race an external writer. Refresh from the actual held
-	// file next time instead of associating these bytes with a later path stat.
-	g.stateSeen = stamp{}
+	g.stateData = data
 	return nil
-}
-
-// stamp is the opaque held-file change key of the parsed quarantine.
-type stamp struct {
-	key string
 }
 
 // refreshLocked rereads the state file when another process changed it, so
@@ -160,34 +129,30 @@ func (g *Guard) refreshLocked() {
 	if g.opts.State == "" {
 		return
 	}
-	f, err := os.Open(g.opts.State)
-	if errors.Is(err, os.ErrNotExist) {
-		g.stateSeen = stamp{}
-		g.quarantine = map[string]*QuarantineEntry{}
-		return
-	}
+	data, err := readState(g.opts.State)
 	if err != nil {
-		g.report(err)
+		if !g.stateDamaged {
+			g.report(err)
+		}
+		if errors.Is(err, ErrDamagedQuarantine) {
+			g.stateDamaged = true
+		}
 		return
 	}
-	defer f.Close()
-	key, _, err := identity.FileStamp(f)
+	if !g.stateDamaged && (data == nil) == (g.stateData == nil) && bytes.Equal(data, g.stateData) {
+		return
+	}
+	entries, err := decodeState(g.opts.State, data)
 	if err != nil {
-		g.report(err)
+		if !g.stateDamaged || !bytes.Equal(data, g.stateData) {
+			g.report(err)
+		}
+		g.stateData = data
+		g.stateDamaged = true
 		return
 	}
-	now := stamp{key: key}
-	if now == g.stateSeen {
-		return
-	}
-	// A stable failed read is reported once for that stamp. An uncertain
-	// read retains no stamp and can be retried at the next check.
-	entries, seen, err := readState(f, now)
-	g.stateSeen = seen
-	if err != nil {
-		g.report(err)
-		return
-	}
+	g.stateData = data
+	g.stateDamaged = false
 	g.quarantine = map[string]*QuarantineEntry{}
 	for i := range entries {
 		e := entries[i]
@@ -227,6 +192,9 @@ func ClearQuarantine(path, key string) (removed int, moved string, err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	moved = g.damaged
+	if g.stateRefusal != nil {
+		return 0, moved, g.stateRefusal
+	}
 	for k := range g.quarantine {
 		if key == "" || k == key {
 			delete(g.quarantine, k)

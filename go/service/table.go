@@ -50,6 +50,10 @@ type Claim struct {
 // It must not call back into the table.
 type Claims func() []Claim
 
+// tableCredit finishes one attribution using the captured Book facts. Its
+// result is current when those facts still match under the Book lock.
+type tableCredit func(samples []instrument.Sample) (leases []string, current bool)
+
 // JoinClaims reads each source in turn. Nil sources are skipped, so a
 // composition can name a source it has not built yet.
 func JoinClaims(sources ...Claims) Claims {
@@ -72,9 +76,9 @@ type Table struct {
 	age        time.Duration
 	now        func() time.Time
 	refresh    func()
-	// credit names, for each sample of a resource, the lease its bytes are
-	// credited to; the lease book that spends this table sets it (OpenBook).
-	credit func(resource string, samples []instrument.Sample) []string
+	// prepareCredit captures the Book facts before a measurement and always
+	// returns its attribution check.
+	prepareCredit func(resource string) tableCredit
 
 	mu     sync.Mutex
 	cached map[string]instrument.Reading
@@ -162,6 +166,21 @@ func (t *Table) pool(resource string, capacity int64, readable bool) int64 {
 	return memory
 }
 
+// importAttribution is implemented by an instrument that records whether a
+// process's figure includes device memory the process imported from another
+// process's export. The answer is a measured fact of the instrument; one
+// without a recorded measurement does not implement it (RES-L13).
+type importAttribution interface {
+	AttributesImports() bool
+}
+
+// attributesImports is the instrument's recorded import attribution, false
+// where it records none.
+func (t *Table) attributesImports() bool {
+	fact, ok := t.instrument.(importAttribution)
+	return ok && fact.AttributesImports()
+}
+
 func (t *Table) verifiedProcessSamples() bool {
 	proof, ok := t.instrument.(instrument.ProcessSampleIdentity)
 	return ok && proof.VerifiedProcessSamples()
@@ -200,20 +219,66 @@ func (t *Table) Holders(resource string, fresh bool) (wire.ResourceState, error)
 // snapshot gives the lease book the same instrument samples as the public
 // rows it reports. Process identities stay inside the service boundary.
 func (t *Table) snapshot(resource string, fresh bool) (wire.ResourceState, []instrument.Sample, error) {
-	if fresh && t.refresh != nil {
-		t.refresh()
-	}
-	reading, err := t.read(resource, fresh)
+	observation, credited, err := t.readWithCredit(resource, fresh)
 	if err != nil {
 		return wire.ResourceState{}, nil, err
 	}
-	state := wire.ResourceState{Resource: resource, Capacity: t.pool(resource, reading.Capacity, true), Holders: []wire.Holder{},
-		Observed: stamp(reading.At), Instrument: t.instrument.Name()}
-	var credited []string
-	if t.credit != nil {
-		credited = t.credit(resource, reading.Samples)
+	state := t.project(resource, observation, credited)
+	return state, observation.reading.Samples, nil
+}
+
+type tableObservation struct {
+	reading  instrument.Reading
+	capacity int64
+}
+
+func (t *Table) measure(resource string, fresh bool) (tableObservation, error) {
+	reading, err := t.read(resource, fresh)
+	if err != nil {
+		return tableObservation{}, err
 	}
-	for i, s := range reading.Samples {
+	return tableObservation{reading: reading, capacity: t.pool(resource, reading.Capacity, true)}, nil
+}
+
+func (t *Table) readWithCredit(resource string, fresh bool) (tableObservation, []string, error) {
+	prepare := t.prepareCredit
+	var finish tableCredit
+	if prepare != nil {
+		finish = prepare(resource)
+	}
+	if fresh && t.refresh != nil {
+		t.refresh()
+	}
+	observation, err := t.measure(resource, fresh)
+	if err != nil {
+		return tableObservation{}, nil, err
+	}
+	if prepare == nil {
+		return observation, nil, nil
+	}
+	credited, current := finish(observation.reading.Samples)
+	if current {
+		return observation, credited, nil
+	}
+
+	// A displaced read gets one fresh reading. An in-age sample from the
+	// first attempt cannot establish that the new Book facts were present.
+	finish = prepare(resource)
+	observation, err = t.measure(resource, true)
+	if err != nil {
+		return tableObservation{}, nil, err
+	}
+	credited, current = finish(observation.reading.Samples)
+	if !current {
+		credited = nil
+	}
+	return observation, credited, nil
+}
+
+func (t *Table) project(resource string, observation tableObservation, credited []string) wire.ResourceState {
+	state := wire.ResourceState{Resource: resource, Capacity: observation.capacity, Holders: []wire.Holder{},
+		Observed: stamp(observation.reading.At), Instrument: t.instrument.Name()}
+	for i, s := range observation.reading.Samples {
 		program := s.Program
 		if program == "" {
 			program = s.Image
@@ -237,7 +302,7 @@ func (t *Table) snapshot(resource string, fresh bool) (wire.ResourceState, []ins
 		}
 		state.Holders = append(state.Holders, row)
 	}
-	return state, reading.Samples, nil
+	return state
 }
 
 // read returns the reading Holders reports: the cached one while it is inside

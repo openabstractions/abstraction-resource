@@ -1,11 +1,12 @@
 package holder
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,8 +21,8 @@ import (
 
 var memoryEndpointSequence atomic.Uint64
 
-// The person's Memory record (resource RES-L10), written by a served lease
-// book that a provider's holder reaches through the resource client, as an
+// The person's Memory record (resource RES-L10), written as log records by a
+// served lease book that a provider's holder reaches through the resource client, as an
 // installed provider does. The holder labels its lease as Options.Label says
 // and again through Label; a yield the instrument confirms is one freed
 // record naming the holder's lease, its label and the asker's new lease; an
@@ -44,14 +45,10 @@ func TestTheMemoryRecordFollowsLabelsYieldsAndForeignMemory(t *testing.T) {
 	}
 	measure(func() {})
 	table := service.NewTable(in, nil, time.Nanosecond)
-	auditPath := filepath.Join(t.TempDir(), "leases.audit")
-	audit, err := service.OpenAudit(auditPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { audit.Close() })
+	var logged lockedBuffer
 	permit := func(context.Context, *identity.Peer, string, string) error { return nil }
-	book, err := service.OpenBook(service.BookOptions{Table: table, Audit: audit, Hold: permit, Settle: 5 * time.Second})
+	book, err := service.OpenBook(service.BookOptions{Table: table, Log: slog.New(slog.NewJSONHandler(&logged, nil)),
+		Hold: permit, Settle: 5 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +65,7 @@ func TestTheMemoryRecordFollowsLabelsYieldsAndForeignMemory(t *testing.T) {
 	go h.Run(ctx)
 	engine := &stoppingOwned{stopped: func() { measure(func() { delete(samples, 9) }) }}
 	err = h.Ensure(context.Background(), "flux-schnell", func() (Component, error) {
-		return Component{Amount: 20 * gib, Start: func() (Owned, error) {
+		return Component{Amount: 20 * gib, Start: func(context.Context) (Owned, error) {
 			measure(func() { samples[9] = instrument.Sample{PID: 9, Program: `C:\oa\engine.exe`, Amount: 20 * gib} })
 			return engine, nil
 		}}, nil
@@ -92,40 +89,54 @@ func TestTheMemoryRecordFollowsLabelsYieldsAndForeignMemory(t *testing.T) {
 		t.Fatalf("the blocked acquire read %s", out.Outcome)
 	}
 
-	lines, err := service.ReadAudit(auditPath, 256)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var labels []string
-	var freed, foreign map[string]any
-	for _, line := range lines {
-		var record map[string]any
-		if err := json.Unmarshal([]byte(line), &record); err != nil {
+	var freed, foreign map[string]string
+	for _, line := range bytes.Split(bytes.TrimSpace(logged.Bytes()), []byte("\n")) {
+		var record map[string]string
+		if err := json.Unmarshal(line, &record); err != nil {
 			t.Fatal(err)
 		}
-		switch record["event"] {
-		case "label":
-			if record["lease"] != held || record["holder"] == "" {
+		switch record["oa_event"] {
+		case "resource.label":
+			if record["lease.private"] != held || record["holder.private"] == "" {
 				t.Fatalf("label record %s", line)
 			}
-			labels = append(labels, record["label"].(string))
-		case "freed":
+			labels = append(labels, record["label.private"])
+		case "resource.freed":
 			freed = record
-		case "foreign":
+		case "resource.foreign":
 			foreign = record
 		}
 	}
 	if fmt.Sprint(labels) != "[flux-schnell Krita: flux-schnell]" {
 		t.Fatalf("labels %q", labels)
 	}
-	if freed == nil || freed["lease"] != held || freed["label"] != "Krita: flux-schnell" || freed["asker"] != asker.Program ||
-		freed["asker_lease"] != got.Lease.ID || freed["resource"] != instrument.Card0 || freed["amount"] != float64(20*gib) {
+	if freed == nil || freed["lease.private"] != held || freed["label.private"] != "Krita: flux-schnell" || freed["asker.private"] != asker.Program ||
+		freed["asker_lease.private"] != got.Lease.ID || freed["resource"] != instrument.Card0 || freed["amount.private"] != fmt.Sprint(20*gib) {
 		t.Fatalf("freed record %v", freed)
 	}
-	if foreign == nil || foreign["asker"] != other.Program || foreign["holder"] != `C:\Programs\Ollama\ollama.exe` ||
-		foreign["resource"] != instrument.Card0 || foreign["amount"] != float64(30*gib) {
+	if foreign == nil || foreign["asker.private"] != other.Program || foreign["holder.private"] != `C:\Programs\Ollama\ollama.exe` ||
+		foreign["resource"] != instrument.Card0 || foreign["amount.private"] != fmt.Sprint(30*gib) {
 		t.Fatalf("foreign record %v", foreign)
 	}
+}
+
+// lockedBuffer is a log the served book writes from its own goroutines.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	out bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.out.Write(p)
+}
+
+func (b *lockedBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]byte(nil), b.out.Bytes()...)
 }
 
 // stoppingOwned is a component whose stop takes its bytes off the instrument.
@@ -170,5 +181,5 @@ func servedBook(t *testing.T, table *service.Table, book *service.Book, permit s
 		host.Close()
 		<-done
 	})
-	return res.New(endpoint)
+	return res.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
 }

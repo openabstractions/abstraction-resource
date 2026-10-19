@@ -27,12 +27,8 @@ const (
 const actionNamespace = "abstraction.resource"
 
 // tableCallBudget is how long one table call has to answer, and the margin a
-// lease call keeps beyond the wait it was given. expiryInterval is how often
-// the host asks the book to end the leases nobody renewed.
-const (
-	tableCallBudget = 10 * time.Second
-	expiryInterval  = 5 * time.Second
-)
+// lease call keeps beyond the wait it was given.
+const tableCallBudget = 10 * time.Second
 
 // Bound is what this service requires of a caller before it will answer.
 // Path is only ProofBound anywhere: Windows cannot verify the code a running
@@ -62,21 +58,27 @@ var ErrPolicyUnavailable = gate.ErrUnavailable
 // abstraction.resource/leases@1, on one endpoint. The two are one endpoint
 // because they are one answer seen twice: the table says who holds the
 // resource, and the leases say who was granted it and who was asked to give it
-// back.
+// back. The Host limits concurrent record and reading calls so that those
+// calls cannot occupy all of its framed call places.
 type Host struct {
-	listener  listen.Listener
-	table     *Table
-	ctx       context.Context
-	cancel    context.CancelFunc
-	once      sync.Once
-	workers   sync.WaitGroup
-	lifecycle sync.Mutex
-	serving   bool
-	policy    Policy
-	book      *Book
-	owner     string
-	enforcer  func(context.Context, *identity.Peer, string, string) bool
-	OnError   func(error)
+	listener      listen.Listener
+	table         *Table
+	ctx           context.Context
+	cancel        context.CancelFunc
+	wakeAdmission sync.Mutex
+	wakeClosing   chan struct{}
+	once          sync.Once
+	workers       sync.WaitGroup
+	leaseReports  leaseCheckReports
+	lifecycle     sync.Mutex
+	serving       bool
+	policy        Policy
+	book          *Book
+	owner         string
+	enforcer      func(context.Context, *identity.Peer, string, string) bool
+	// OnError reports service errors. A handler retains its call places until
+	// its own OnError call returns.
+	OnError func(error)
 	// OnStopped is called when admission stops. Assign it before Serve.
 	OnStopped func()
 }
@@ -95,7 +97,8 @@ func Listen(endpoint string, table *Table) (*Host, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Host{listener: listen.Sessions(l, listen.SessionOptions{}), table: table, ctx: ctx, cancel: cancel}, nil
+	return &Host{listener: listen.SessionsWithParkedWait(l, listen.SessionOptions{}), table: table,
+		ctx: ctx, cancel: cancel, wakeClosing: make(chan struct{})}, nil
 }
 
 // EnablePolicy narrows other programs' rows to callers the policy authorizes.
@@ -124,7 +127,7 @@ func (h *Host) EnablePolicy(policy Policy) error {
 func (h *Host) EnableLeases(book *Book) error {
 	h.lifecycle.Lock()
 	defer h.lifecycle.Unlock()
-	if h.serving || h.ctx.Err() != nil {
+	if h.serving || h.closingWake() {
 		return errors.New("resource table service: configure leases before Serve")
 	}
 	if book == nil {
@@ -163,10 +166,40 @@ func (h *Host) Book() *Book {
 
 func (h *Host) Close() error {
 	var err error
-	h.once.Do(func() { h.cancel(); err = h.listener.Close() })
+	h.once.Do(func() {
+		h.wakeAdmission.Lock()
+		if h.wakeClosing != nil {
+			close(h.wakeClosing)
+		}
+		h.wakeAdmission.Unlock()
+		h.cancel()
+		err = h.listener.Close()
+	})
 	return err
 }
 
+func (h *Host) closingWake() bool {
+	select {
+	case <-h.wakeClosing:
+		return true
+	default:
+		return h.ctx.Err() != nil
+	}
+}
+
+// Admission orders a read or a new answer against Close. Already admitted
+// work remains counted by its batch and does not hold this lock while it reads.
+func (h *Host) admitsBorrowerOperation() bool {
+	if h == nil {
+		return true
+	}
+	h.wakeAdmission.Lock()
+	defer h.wakeAdmission.Unlock()
+	return !h.closingWake()
+}
+
+// Serve runs the endpoint and joins its owned lease work before giving up
+// the Book, including borrower requests admitted through direct Go calls.
 func (h *Host) Serve(ctx context.Context) error {
 	h.lifecycle.Lock()
 	if h.serving {
@@ -179,42 +212,69 @@ func (h *Host) Serve(ctx context.Context) error {
 	//unchecked: Close is idempotent (sync.Once); this async cancellation callback has no caller to report the error to
 	stop := context.AfterFunc(ctx, func() { _ = h.Close() })
 	defer stop()
-	// A lease nobody renews ends (CONTRACT.md RES-L4). The host is what
-	// notices: the book is asked on a clock so an ended lease stops standing
-	// between the next asker and the bytes even while nobody calls. The same
-	// clock ends a lease whose grant was revoked or expired (RES-L7).
-	if book != nil {
-		h.workers.Add(1)
-		go func() {
-			defer h.workers.Done()
-			ticker := time.NewTicker(expiryInterval)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-h.ctx.Done():
-					return
-				case <-ticker.C:
-					book.Expire()
-					book.Recheck(h.ctx)
-				}
-			}
-		}()
-	}
-	defer h.workers.Wait()
+	var ownsWake bool
+	defer func() {
+		h.workers.Wait()
+		if ownsWake {
+			book.finishWakeHost(h)
+		} else {
+			h.leaseReports.wait()
+		}
+	}()
 	defer func() {
 		if h.OnStopped != nil {
 			h.OnStopped()
 		}
 	}()
 	defer h.Close()
-	slots := listen.NewCallAdmission(64)
-	for {
-		conn, err := h.listener.Accept()
-		if err != nil {
-			if h.ctx.Err() != nil || ctx.Err() != nil {
+	if h.closingWake() || ctx.Err() != nil {
+		return nil
+	}
+	// A lease nobody renews ends at its renew_by (CONTRACT.md RES-L4), and
+	// the same moment decides every remaining lease again (RES-L7). The host
+	// is what notices, so an ended lease stops standing between the next
+	// asker and the bytes even while nobody calls.
+	report := func(err error) {
+		h.leaseReports.add(h.OnError, err)
+	}
+	if book != nil {
+		if err := book.startWakeHost(h); err != nil {
+			if h.closingWake() || ctx.Err() != nil {
 				return nil
 			}
 			return err
+		}
+		ownsWake = true
+		book.saveShortenedRestoredDeadlines()
+		if book.standing != nil {
+			h.workers.Add(1)
+			go func() {
+				defer h.workers.Done()
+				if err := book.recheckChecked(h.ctx); err != nil && h.ctx.Err() == nil {
+					report(err)
+				}
+			}()
+		}
+		h.workers.Add(1)
+		go func() {
+			defer h.workers.Done()
+			book.followExpiry(h.ctx, report, nil)
+		}()
+	}
+	slots := listen.NewCallAdmission(64)
+	places := newLeaseCallPlaces(report)
+	for {
+		conn, err := h.listener.Accept()
+		if err != nil {
+			if h.closingWake() || ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		if h.closingWake() || ctx.Err() != nil {
+			//unchecked: the Host is closing and cannot admit the accepted connection
+			_ = conn.Close()
+			return nil
 		}
 		release, admitted := slots.Take(conn)
 		if !admitted {
@@ -240,12 +300,28 @@ func (h *Host) Serve(ctx context.Context) error {
 				defer call.Close()
 			}
 			if err == nil {
-				services := []wire.ServedService{&wire.TableDispatcher{Handler: &receiver{table: h.table, call: call, policy: policy, ctx: requestCtx}}}
+				waiting := leaseCall{places: places}
+				defer waiting.done()
+				services := []wire.ServedService{&wire.TableDispatcher{Handler: &receiver{table: h.table, call: call, policy: policy, ctx: requestCtx, waiting: &waiting}}}
+				var leases *wire.LeasesDispatcher
 				if book != nil {
-					services = append(services, &wire.LeasesDispatcher{Handler: &leaseReceiver{book: book, call: call, ctx: requestCtx, owner: owner, enforcer: enforcer}})
+					leases = &wire.LeasesDispatcher{Handler: &leaseReceiver{book: book, call: call, ctx: requestCtx, owner: owner, enforcer: enforcer, waiting: &waiting}}
+					// A parked Observe (IPC-A5) waits on the caller's kept
+					// session with no end of its own (WATCH-W5).
+					leases.ParkedObserve = func(_ context.Context, timeoutMs *int64) (wire.Leases, error) {
+						if _, err := call.AdmitParkedWait(h.ctx, timeoutMs, 0); err != nil {
+							return nil, err
+						}
+						return &leaseReceiver{book: book, call: call, ctx: h.ctx, owner: owner, enforcer: enforcer, waiting: &waiting, parked: true}, nil
+					}
+					services = append(services, leases)
 				}
 				var response []byte
-				response, err = wire.ServeEndpoint(call.Frame, "openabstractions", "", services...)
+				if _, _, parked, perr := wire.ParkedServiceMethod(call.Frame); perr == nil && parked && leases != nil {
+					response, err = leases.ExchangeFrameContext(requestCtx, call.Frame)
+				} else {
+					response, err = wire.ServeEndpoint(call.Frame, "openabstractions", "", services...)
+				}
 				if err == nil {
 					err = call.Reply(response)
 				}
@@ -259,15 +335,23 @@ func (h *Host) Serve(ctx context.Context) error {
 
 // receiver is one call. It rechecks the binding, decides, and narrows.
 type receiver struct {
-	table  *Table
-	call   *listen.FramedCall
-	policy Policy
-	ctx    context.Context
+	table   *Table
+	call    *listen.FramedCall
+	policy  Policy
+	ctx     context.Context
+	waiting *leaseCall
 }
 
 func (r *receiver) Resources() (wire.ResourcesResult, error) {
 	if err := r.recheck(); err != nil {
 		return wire.ResourcesResult{}, err
+	}
+	ok, err := r.takeRead()
+	if err != nil {
+		return wire.ResourcesResult{}, err
+	}
+	if !ok {
+		return wire.ResourcesResult{Outcome: wire.ResourceCallOutcomeUnavailable}, nil
 	}
 	list, err := r.table.Resources()
 	if err != nil {
@@ -284,6 +368,13 @@ func (r *receiver) Resources() (wire.ResourcesResult, error) {
 func (r *receiver) Holders(resource string, fresh bool) (wire.HoldersResult, error) {
 	if err := r.recheck(); err != nil {
 		return wire.HoldersResult{}, err
+	}
+	ok, err := r.takeRead()
+	if err != nil {
+		return wire.HoldersResult{}, err
+	}
+	if !ok {
+		return wire.HoldersResult{Outcome: wire.ResourceCallOutcomeUnavailable}, nil
 	}
 	if resource == "" {
 		return wire.HoldersResult{Outcome: wire.ResourceCallOutcomeInvalid}, nil
@@ -314,30 +405,65 @@ func (r *receiver) Holders(resource string, fresh bool) (wire.HoldersResult, err
 	return wire.HoldersResult{Outcome: wire.ResourceCallOutcomeOk, State: &state}, nil
 }
 
-// own keeps claims named for the caller's subject and instrument rows named
-// for its bound image. Windows may report a short DOS path for that image.
+func (r *receiver) takeRead() (bool, error) {
+	peer, err := r.peer()
+	if err != nil {
+		return false, err
+	}
+	who, err := SubjectFromPeer(peer)
+	if err != nil {
+		return false, &wire.ServiceError{Code: wire.ServiceErrorCodeCallerRefused, Message: "the caller's program could not be named"}
+	}
+	return r.waiting.take(readingCall, who), nil
+}
+
+// own keeps claims named for the caller's subject, instrument rows named
+// for its bound image, and the rows the book credits to one of the caller's
+// own leases, such as a bound child's (RES-T1). Windows may report a short
+// DOS path for that image. An empty image keeps the claims and their
+// leases' rows.
 func own(rows []wire.Holder, program, image string) []wire.Holder {
+	mine := func(row wire.Holder) bool {
+		return identity.SameSubjectProgram(row.Program, program) || (image != "" && filepath.IsAbs(row.Program) &&
+			identity.SameSubjectProgram(row.Program, image))
+	}
+	leases := map[string]bool{}
+	for _, row := range rows {
+		if row.Evidence == wire.EvidenceClaimed && row.Lease != "" && mine(row) {
+			leases[row.Lease] = true
+		}
+	}
 	out := []wire.Holder{}
 	for _, row := range rows {
-		if identity.SameSubjectProgram(row.Program, program) || (filepath.IsAbs(row.Program) &&
-			identity.SameSubjectProgram(row.Program, image)) {
+		if mine(row) || (row.Lease != "" && leases[row.Lease]) {
 			out = append(out, row)
 		}
 	}
 	return out
 }
 
-// programs returns the caller's rights subject and its bound image path. A
-// packaged caller uses its package family as the subject, while an instrument
-// still names its process by image path.
+// programs returns the caller's rights subject and its bound image path
+// (callerPrograms).
 func (r *receiver) programs() (string, string, error) {
 	peer, err := r.peer()
 	if err != nil {
 		return "", "", err
 	}
+	return callerPrograms(peer)
+}
+
+// callerPrograms returns a caller's rights subject and its bound image path. A
+// packaged caller uses its package family as the subject, while an instrument
+// still names its process by image path. A process inside an OA box is its
+// box (identity ID-O1) and has no image: an instrument row of the same image
+// belongs to whatever else runs it, inside another box or outside every box.
+func callerPrograms(peer *identity.Peer) (string, string, error) {
 	program, err := identity.SubjectProgram(peer, identity.ProofBound)
 	if err != nil {
 		return "", "", &wire.ServiceError{Code: wire.ServiceErrorCodeCallerRefused, Message: "the caller's program could not be named"}
+	}
+	if subject, ok := identity.BoxSubjectOf(peer); ok {
+		return subject, "", nil
 	}
 	path, err := peer.Path.AtLeast(Bound.Path)
 	if err != nil {

@@ -1,8 +1,7 @@
 // In-process loopback: a fixture Table/Leases handler behind the generated
 // dispatcher, exercised through the generated templated client, the same way
 // abstraction-facade/cpp/test/protocol proves its own generated codec. It also
-// touches the hand-written client's pure, no-IO logic (default_endpoint and
-// construction), which needs no running server.
+// constructs the hand-written clients, which needs no running server.
 #include <abstraction/resource/rec.h>
 #include <abstraction/resource/client.hpp>
 #include <iostream>
@@ -85,6 +84,24 @@ struct FixtureLeases : wire::Leases {
         reply.change = wire::LeaseChange{};
         return reply;
     }
+    wire::GroupChangeResult add_borrower(const std::string&, const std::string&, const std::string&) override {
+        wire::GroupChangeResult reply;
+        reply.outcome = wire::GroupChangeOutcome::Applied;
+        reply.borrowers = 1;
+        return reply;
+    }
+    wire::GroupChangeResult remove_borrower(const std::string&, const std::string&) override {
+        wire::GroupChangeResult reply;
+        reply.outcome = wire::GroupChangeOutcome::Applied;
+        reply.borrowers = 0;
+        return reply;
+    }
+    wire::GroupChangeResult yield_borrowers(const std::string&, const std::string&) override {
+        wire::GroupChangeResult reply;
+        reply.outcome = wire::GroupChangeOutcome::Applied;
+        reply.borrowers = 0;
+        return reply;
+    }
     wire::LeaseChangeResult renew(const std::string&) override {
         wire::LeaseChange result;
         result.applied = true;
@@ -131,7 +148,6 @@ static void require(bool value, const char* what) { if (!value) throw std::runti
 int main() {
     try {
         // The hand-written client's pure logic: no server is contacted.
-        require(!abstraction::resource::client::default_endpoint().empty(), "default_endpoint is never empty");
         abstraction::resource::client::TableClient unused_table("dummy-endpoint-never-dialed");
         abstraction::resource::client::LeasesClient unused_leases("dummy-endpoint-never-dialed");
         (void)unused_table;
@@ -184,15 +200,6 @@ int main() {
         auto released = leases_client.release("lease-1");
         require(released.outcome == wire::ResourceCallOutcome::Ok && released.change.has_value() &&
                 released.change->applied, "release ends the bound caller's own lease");
-
-        bool typed_refusal = false;
-        try {
-            abstraction::resource::client::reply_data<wire::ResourceList>(
-                "Resources", wire::ResourceCallOutcome::Unavailable, std::nullopt);
-        } catch (const wire::ServiceError& error) {
-            typed_refusal = error.code == "policy_unavailable";
-        }
-        require(typed_refusal, "typed unavailability remains a structured client error");
 
         bool missing_payload = false;
         try {

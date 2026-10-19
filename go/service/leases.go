@@ -6,9 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -48,6 +52,15 @@ const (
 	AnswerYielded    = "yielded"
 	AnswerRefused    = "refused"
 	AnswerUnanswered = "unanswered"
+)
+
+// reasonBusyRequest is the reason word of a holder that refuses a yield
+// while a request still uses its component (RES-L3). legacyBusyReason is the
+// sentence holders built before 2026-11-26 answer for the same refusal. The
+// book records it as the word, and an asker reads one word from every holder.
+const (
+	reasonBusyRequest = "busy:request"
+	legacyBusyReason  = "component has an active request"
 )
 
 // MaxAcquireWait and MaxObserveWait are the contract's bounds on wait_ms.
@@ -105,9 +118,23 @@ type record struct {
 	// prevents a later process reusing its PID from inheriting the credit.
 	ProcessPID   int    `json:"process_pid,omitempty"`
 	ProcessStart string `json:"process_start,omitempty"`
+	// HolderPID and HolderStart are the holder's own process, which bound
+	// the lease to itself (BindProcess with its own PID): the lease lives as
+	// long as that process. They credit the lease with no usage.
+	HolderPID   int    `json:"holder_pid,omitempty"`
+	HolderStart string `json:"holder_start,omitempty"`
+	// watched marks a bound lease whose lifetime is its bound process: the
+	// book waits on that process's exit through a kernel handle and ends
+	// the lease then (RES-L4). Its renew_by is written once, far out, and
+	// never moves.
+	watched bool
 	// Label is the holder's own words for what the lease holds, as
 	// app: model (Label). Display only; it carries no authority.
 	Label string `json:"label,omitempty"`
+	// Borrowers are the leases of this holding's group, in the order they
+	// were added: leases that use memory this lease holds (RES-L11). A
+	// member leaves when its lease ends; the group ends with this lease.
+	Borrowers []string `json:"borrowers,omitempty"`
 	// held marks a lease whose lifetime is its holder's connection rather
 	// than renew_by: the wake hold, which the rights service keeps on the
 	// holder's own connection and ends when that holder closes, exits or is
@@ -117,6 +144,8 @@ type record struct {
 	held       bool
 	recordOnly bool
 	controller *leaseController
+	// restored leases keep their reservations while they wait for Standing.
+	restored bool
 }
 
 // leaseController is receiving-side evidence for one delegated acquisition.
@@ -144,6 +173,14 @@ type question struct {
 	answer  wire.YieldAnswer
 	reason  string
 	before  int64
+	// notice marks a request for a lease the service already ended. No
+	// asker waits on it; the holder's answer removes it.
+	notice bool
+	// delivered marks a request the holder's Observe has returned: the
+	// holder is observing, so its silence is not a missed renewal.
+	delivered bool
+	host      *Host
+	ended     bool
 }
 
 // persisted is the lease book on disk.
@@ -164,36 +201,44 @@ const maxBook = 1 << 20
 // kills nothing (RES-L5).
 type Book struct {
 	table    *Table
-	audit    *Audit
+	log      *slog.Logger
 	path     string
 	now      func() time.Time
 	lifetime time.Duration
 	settle   time.Duration
 	inspect  func(int) (instrument.ProcessInfo, error)
+	// watches holds each watched lease's exit source (WATCH-E1), under mu.
+	watches map[string]*watch.ExitSource
 	// child measures a bound child through a handle on that process where
 	// the instrument's samples carry no process identity (RES-L2); nil
 	// where the instrument has no such measurement.
-	child func(pid int, startID string) (int64, error)
-	// keepAwake takes the platform's wake request; awake is its release
-	// while an acquired lease of resource awake lives (RES-A1).
-	keepAwake func(why string) (func(), error)
-	awake     func()
-	// awakeRefused is set while the platform refuses the wake request, so
-	// the refusal is recorded once.
-	awakeRefused    bool
+	child           func(pid int, startID string) (int64, error)
+	keepAwake       func(why string) (func(), error)
 	keepSystemAwake func(why string) (func(), error)
-	systemAwake     func()
-	systemRefused   bool
-	systemError     error
+	wake            wakeWork
+	saves           leaseSaveWork
+	// The serving Host owns both platform requests. A Book used on its own
+	// can still request wake for new leases and connection holds.
+	wakeHost        *Host
+	wakeStopped     bool
+	records         leaseRecordQueue
+	borrowerBatches int
+	borrowersIdle   chan struct{}
 
 	hold     Policy
 	yield    HolderPolicy
 	standing SubjectPolicy
 
-	mu      sync.Mutex
-	leases  map[string]*record
-	waiting map[uint64]*question
-	observe *watch.Gate
+	mu             sync.Mutex
+	leases         map[string]*record
+	removals       map[string]chan struct{} // Active removal by exact resource, under mu.
+	leaseCheck     uint64                   // Raised with each Standing check snapshot, under mu.
+	waiting        map[uint64]*question
+	observe        *watch.Gate
+	pending        map[pendingKey]*pendingAcquire
+	pendingObserve *watch.Gate
+	// shortenedRestoredDeadlines is consumed by the first Host under mu.
+	shortenedRestoredDeadlines bool
 	// words is each waiting asker's waiting word, by asker and pool, with
 	// the count of its Acquires still in their ask loop (RES-L8).
 	words map[string]*waitingWord
@@ -203,6 +248,9 @@ type Book struct {
 	asking map[string]int
 	seq    uint64
 	epoch  string
+	// renewed wakes followExpiry after every change to the leases, so it
+	// arms its timer for the earliest renew_by again.
+	renewed chan struct{}
 	// afterFirstTry runs in Acquire once its first grant decision has
 	// failed and before it asks anybody. Tests use it to act inside that
 	// window; nil in every shipped composition.
@@ -212,13 +260,17 @@ type Book struct {
 // BookOptions configures a Book. Table is required.
 type BookOptions struct {
 	Table *Table
-	// Audit receives every ask, yield and refusal. Nil records nothing.
-	Audit *Audit
+	// Log receives every ask, yield and refusal as one INFO record of the
+	// book's program (RES-L10). Nil records nothing. A serving Host joins
+	// pending writes at stop. Lease checks, expiry, Release, refused Renew and
+	// refusing Answer can return while their records are still waiting.
+	Log *slog.Logger
 	// Path is the file the leases live in, so a restart keeps them. An empty
 	// path keeps them in memory only.
 	Path string
 	// Hold decides ActionHold for the asking caller. Without it every
-	// acquire reads unavailable (RES-L1).
+	// acquire reads unavailable (RES-L1). One acquire may repeat the same
+	// decision after a lease check or removal. Hold must not ask the person.
 	Hold Policy
 	// Yield decides ActionYield for the service's own program on a lease
 	// holder's program, the person's switch for that app's leases (RES-L3).
@@ -275,16 +327,18 @@ func OpenBook(options BookOptions) (*Book, error) {
 		}
 		options.Hold = designated
 	}
-	b := &Book{table: options.Table, audit: options.Audit,
+	b := &Book{table: options.Table, log: options.Log,
 		path: options.Path, now: options.Now, lifetime: options.Lifetime, settle: options.Settle,
 		hold: options.Hold, yield: options.Yield, standing: options.Standing, inspect: options.InspectProcess, child: options.ChildUsage,
+		watches:   map[string]*watch.ExitSource{},
 		keepAwake: options.KeepAwake, keepSystemAwake: options.KeepSystemAwake, observe: watch.NewGate(watch.DefaultWaiters),
+		pending: map[pendingKey]*pendingAcquire{}, pendingObserve: watch.NewGate(watch.DefaultWaiters),
 		epoch: rand.Text(), leases: map[string]*record{}, waiting: map[uint64]*question{}, words: map[string]*waitingWord{},
-		asking: map[string]int{}}
+		asking: map[string]int{}, renewed: make(chan struct{}, 1)}
 	if b.now == nil {
 		b.now = time.Now
 	}
-	options.Table.credit = b.credited
+	options.Table.prepareCredit = b.prepareTableCredit
 	if b.inspect == nil {
 		b.inspect = instrument.InspectProcess
 	}
@@ -325,15 +379,148 @@ func OpenBook(options BookOptions) (*Book, error) {
 		if kept == nil || kept.ID == "" || kept.Resource == "" || !kept.RenewBy.After(now) {
 			continue
 		}
+		deadline := now.Add(min(kept.RenewBy.Sub(now), b.lifetime))
+		b.shortenedRestoredDeadlines = b.shortenedRestoredDeadlines || deadline.Before(kept.RenewBy)
+		kept.RenewBy = deadline
+		kept.restored = true
 		b.leases[kept.ID] = kept
 		if n := serial(kept.ID); n > b.seq {
 			b.seq = n
 		}
 	}
 	b.mu.Lock()
-	b.syncAwake()
+	b.restoreWatchesLocked(now)
+	b.pruneGroupsLocked()
 	b.mu.Unlock()
 	return b, nil
+}
+
+// lastingRenewBy is the renew_by a watched lease carries: written once, far
+// enough out that a reader that knows only renew_by keeps the lease, and
+// never refreshed. The provider kit's holder renews no lease whose renew_by
+// is this far out (holder.LastingAfter).
+func lastingRenewBy(now time.Time) time.Time { return now.AddDate(100, 0, 0) }
+
+// lifeProcess is the process whose lifetime is live's: its bound engine,
+// else the holder that bound the lease to itself.
+func (r *record) lifeProcess() (int, string, bool) {
+	if r.ProcessPID > 0 && r.ProcessStart != "" {
+		return r.ProcessPID, r.ProcessStart, true
+	}
+	return r.HolderPID, r.HolderStart, r.HolderPID > 0 && r.HolderStart != ""
+}
+
+// watchLocked makes live's lifetime its bound process's (RES-L4): the book
+// waits on that process's exit and ends the lease then, and renew_by is
+// written once, far out. The exit comes from watch.Exits (WATCH-E1) on the
+// held process occurrence. An error, or a platform where Exits declares
+// None, leaves the lease on its clock; instrument.ErrProcessGone is a
+// process that has already exited. The caller holds mu and saves.
+func (b *Book) watchLocked(live *record, now time.Time) error {
+	pid, start, bound := live.lifeProcess()
+	if live.watched || !bound {
+		return nil
+	}
+	held, err := instrument.HoldProcess(pid, start)
+	if err != nil {
+		return err
+	}
+	source, err := watch.Exits(context.Background(), held)
+	//unchecked: the source waits on its own duplicate; the held handle only proved the occurrence
+	held.Close()
+	if err != nil {
+		return err
+	}
+	if source.Mechanism() != watch.Native {
+		return errExitUnwatched
+	}
+	live.watched = true
+	live.RenewBy = lastingRenewBy(now)
+	b.watches[live.ID] = source
+	go b.followProcess(live, source)
+	return nil
+}
+
+// errExitUnwatched is a platform where watch.Exits has no native source.
+var errExitUnwatched = errors.New("process exit is not watched on this platform")
+
+// followProcess ends live when its bound process exits. A source that ends
+// without an exit was closed because the lease ended, or failed; a failed
+// source puts the still-live lease back on its clock.
+func (b *Book) followProcess(live *record, source *watch.ExitSource) {
+	exited := false
+	select {
+	case <-source.Exited():
+		exited = true
+	case <-source.Done():
+		select {
+		case <-source.Exited():
+			exited = true
+		default:
+		}
+	}
+	b.mu.Lock()
+	before := b.currentRevision()
+	current := b.leases[live.ID] == live && b.watches[live.ID] == source
+	if current && exited {
+		delete(b.leases, live.ID)
+	} else if current {
+		live.watched = false
+		live.RenewBy = b.now().Add(b.lifetime)
+	}
+	if current {
+		b.save()
+	}
+	b.unlockAfterChanges(before)
+	switch {
+	case current && exited:
+		b.record(auditRecord{Event: "released", Asker: live.Program, Lease: live.ID, Resource: live.Resource,
+			Amount: live.Amount, Answer: "process exited"})
+	case current:
+		b.record(auditRecord{Event: "bound", Lease: live.ID, Holder: live.Program,
+			Answer: oneLine("the bound process is no longer watched; the lease is on its clock: " + fmt.Sprint(source.Err()))})
+	}
+}
+
+// restoreWatchesLocked watches each restored bound lease's process again. A
+// lease whose process has exited ends; one whose process cannot be watched
+// goes back on its clock, one lifetime from now. The caller holds mu.
+func (b *Book) restoreWatchesLocked(now time.Time) {
+	for id, live := range b.leases {
+		if _, _, bound := live.lifeProcess(); !bound {
+			continue
+		}
+		err := b.watchLocked(live, now)
+		switch {
+		case errors.Is(err, instrument.ErrProcessGone):
+			delete(b.leases, id)
+		case err != nil && live.RenewBy.After(now.Add(b.lifetime)):
+			live.RenewBy = now.Add(b.lifetime)
+		}
+	}
+}
+
+// pruneWatchesLocked stops the watch of every lease that has ended. The
+// caller holds mu.
+func (b *Book) pruneWatchesLocked() {
+	for id, source := range b.watches {
+		if live := b.leases[id]; live == nil || !live.watched {
+			delete(b.watches, id)
+			//unchecked: a closed source has ended; its cleanup error has no lease left to report on
+			source.Close()
+		}
+	}
+}
+
+// saveShortenedRestoredDeadlines queues a snapshot after the Host has taken
+// ownership. The counted writer joins at stop. Wake still needs a check.
+func (b *Book) saveShortenedRestoredDeadlines() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.shortenedRestoredDeadlines {
+		b.shortenedRestoredDeadlines = false
+		b.queueLeaseSnapshot()
+	}
 }
 
 // syncAwake partitions wake leases between system-only holds and the
@@ -342,71 +529,37 @@ func OpenBook(options BookOptions) (*Book, error) {
 const cardPrefix = "card:"
 
 func (b *Book) syncAwake() {
+	b.syncAwakeAt(time.Time{})
+}
+
+func (b *Book) syncAwakeAt(now time.Time) {
+	if b.wakeStopped {
+		b.wantWake(0, 0)
+		return
+	}
 	carding := map[Subject]bool{}
 	for _, lease := range b.leases {
-		if strings.HasPrefix(lease.Resource, cardPrefix) && !lease.held {
+		if strings.HasPrefix(lease.Resource, cardPrefix) && !lease.held && !lease.restored && lease.RenewBy.After(now) {
 			carding[lease.subject()] = true
 		}
 	}
 	live := 0
 	system := 0
 	for _, lease := range b.leases {
+		if lease.restored || !lease.held && !lease.RenewBy.After(now) {
+			continue
+		}
 		if lease.Resource == ResourceAwake && !lease.held && carding[lease.subject()] {
 			live++
 		} else if lease.Resource == ResourceAwake && !lease.recordOnly {
-			system++
-		}
-	}
-	if system > 0 {
-		b.syncSystemAwake(system)
-	}
-	switch {
-	case live > 0 && b.awake == nil && b.keepAwake != nil:
-		release, err := b.keepAwake(fmt.Sprintf("%d wake lease(s) of abstraction.resource", live))
-		if err != nil {
-			// One record per refusal, not one per save while it lasts.
-			if !b.awakeRefused {
-				b.awakeRefused = true
-				b.record(auditRecord{Event: "refused", Resource: ResourceAwake, Answer: oneLine("platform: " + err.Error())})
+			// A checked hold waiting for its own attempt cannot keep an
+			// older request on. Its demand joins at system start admission.
+			if hold := b.wake.holds[lease.ID]; hold == nil || hold.attempt != 0 {
+				system++
 			}
-			return
-		}
-		b.awake, b.awakeRefused = release, false
-	case live == 0:
-		b.awakeRefused = false
-		if b.awake != nil {
-			b.awake()
-			b.awake = nil
 		}
 	}
-	if system == 0 {
-		b.syncSystemAwake(0)
-	}
-}
-
-// syncSystemAwake is called under mu alongside the provisional card/display request.
-func (b *Book) syncSystemAwake(live int) {
-	if live > 0 && b.systemAwake == nil && b.keepSystemAwake != nil {
-		release, err := b.keepSystemAwake(fmt.Sprintf("%d system wake lease(s) of abstraction.resource", live))
-		if err != nil {
-			b.systemError = err
-			if !b.systemRefused {
-				b.record(auditRecord{Event: "refused", Resource: ResourceAwake, Answer: oneLine("platform: " + err.Error())})
-			}
-			b.systemRefused = true
-			return
-		}
-		b.systemAwake, b.systemRefused = release, false
-		b.systemError = nil
-	}
-	if live == 0 {
-		b.systemRefused = false
-		b.systemError = nil
-		if b.systemAwake != nil {
-			b.systemAwake()
-			b.systemAwake = nil
-		}
-	}
+	b.wantWake(system, live)
 }
 
 // serial reads the counter out of a lease id so a restart never reissues one.
@@ -430,7 +583,7 @@ func serial(id string) uint64 {
 func (b *Book) Claims() Claims {
 	return func() []Claim {
 		b.mu.Lock()
-		defer b.mu.Unlock()
+		defer b.unlockAfterChanges(b.currentRevision())
 		b.expire(b.now())
 		out := make([]Claim, 0, len(b.leases))
 		for _, live := range b.leases {
@@ -459,10 +612,11 @@ type freedYield struct {
 // An arbitration is one Acquire's running state: the yields it confirmed and
 // the person's switch for each holder program it met, decided once.
 type arbitration struct {
-	ctx   context.Context
-	who   Subject
-	freed []freedYield
-	keeps map[string]bool
+	ctx     context.Context
+	who     Subject
+	freed   []freedYield
+	keeps   map[string]bool
+	pending *pendingAcquire
 }
 
 // keeps reports whether the person keeps live's memory from this asker. An
@@ -481,7 +635,11 @@ func (b *Book) keeps(run *arbitration, live *record) bool {
 }
 
 func (b *Book) acquire(ctx context.Context, who Subject, resource string, amount, waitMs int64, decide func() error) wire.AcquireResult {
-	run := &arbitration{ctx: ctx, who: who, keeps: map[string]bool{}}
+	return b.acquireOccurrence(ctx, who, resource, amount, waitMs, decide, nil)
+}
+
+func (b *Book) acquireOccurrence(ctx context.Context, who Subject, resource string, amount, waitMs int64, decide func() error, pending *pendingAcquire) wire.AcquireResult {
+	run := &arbitration{ctx: ctx, who: who, keeps: map[string]bool{}, pending: pending}
 	result := b.arbitrate(ctx, who, resource, amount, waitMs, decide, run)
 	b.recordEnd(who, resource, result, run)
 	return result
@@ -537,39 +695,12 @@ func (b *Book) arbitrate(ctx context.Context, who Subject, resource string, amou
 	if ctx.Err() != nil {
 		return wire.AcquireResult{Outcome: wire.AcquireOutcomeUnavailable, Asked: asked}
 	}
-	if resource == "" || amount < 0 || waitMs < 0 || time.Duration(waitMs)*time.Millisecond > MaxAcquireWait {
+	if resource == "" || amount < 0 || waitMs < 0 || time.Duration(waitMs)*time.Millisecond > MaxAcquireWait || who.Program == "" {
 		return wire.AcquireResult{Outcome: wire.AcquireOutcomeInvalid, Asked: asked}
 	}
-	if who.Program == "" {
-		return wire.AcquireResult{Outcome: wire.AcquireOutcomeInvalid, Asked: asked}
-	}
-	switch err := decide(); {
-	case errors.Is(err, ErrPolicyUnavailable):
-		b.record(auditRecord{Event: "refused", Asker: who.Program, Resource: resource, Amount: amount, Answer: "unavailable"})
-		return wire.AcquireResult{Outcome: wire.AcquireOutcomeUnavailable, Asked: asked}
-	case err != nil:
-		b.record(auditRecord{Event: "refused", Asker: who.Program, Resource: resource, Amount: amount, Answer: "not_permitted"})
-		return wire.AcquireResult{Outcome: wire.AcquireOutcomeNotPermitted, Asked: asked}
-	}
-	state, samples, err := b.table.snapshot(resource, true)
-	if err != nil {
-		return wire.AcquireResult{Outcome: wire.AcquireOutcomeUnavailable, Asked: asked}
-	}
-	pool := b.pool(resource, state.Capacity)
-	if pool > 0 && amount > pool {
-		b.record(auditRecord{Event: "refused", Asker: who.Program, Resource: resource, Amount: amount, Answer: "insufficient"})
-		return wire.AcquireResult{Outcome: wire.AcquireOutcomeInsufficient, Asked: asked}
-	}
-	// Nothing free without asking makes this call an asker in the same
-	// critical section that decided so. From there until it returns, the
-	// bytes its yields free are its own: a no-yield acquire of the same
-	// resource reads held meanwhile, with no window between (RES-L6).
-	result, ok, entered := b.tryGrantOrAsk(ctx, state, samples, pool, who, resource, amount, asked)
-	if ok {
-		return result
-	}
-	if !entered {
-		return wire.AcquireResult{Outcome: wire.AcquireOutcomeUnavailable, Asked: asked}
+	attempt := leaseAdmission{ctx: ctx, who: who, resource: resource, amount: amount, decide: decide}
+	if result := b.acquireAttempt(&attempt, true, asked); result != nil {
+		return *result
 	}
 	defer func() {
 		b.mu.Lock()
@@ -583,56 +714,43 @@ func (b *Book) arbitrate(ctx context.Context, who Subject, resource string, amou
 	if b.afterFirstTry != nil {
 		b.afterFirstTry()
 	}
-	// The whole eviction is planned before anybody is asked: when no set of
-	// holders yielding could make amount fit, nobody is asked, nothing is
-	// unloaded, and the asker reads insufficient at once (RES-L9).
-	if _, feasible, short := b.plan(resource, amount, pool, nil); !feasible {
-		b.record(auditRecord{Event: "refused", Asker: who.Program, Resource: resource, Amount: amount,
-			Answer: "insufficient: " + strconv.FormatInt(short, 10) + " bytes short even after every lease yields; nobody was asked"})
-		return wire.AcquireResult{Outcome: wire.AcquireOutcomeInsufficient, Asked: asked}
+	first, permission := b.plan(&attempt, nil, nil)
+	if permission != leasePermitted {
+		return b.refusedAcquire(&attempt, permission, asked)
 	}
-	// The person's switch is decided before anybody is asked: a holder whose
-	// memory the person keeps is never asked, and reads refused in asked
-	// (RES-L3). When the holders left cannot make amount fit, nobody is.
-	asked = append(asked, b.keptRecords(run, resource)...)
-	if _, feasible, _ := b.plan(resource, amount, pool, run); !feasible {
+	if !first.feasible {
+		return b.insufficientAcquire(&attempt, first.short, asked)
+	}
+	kept, permission := b.plan(&attempt, run, nil)
+	if permission != leasePermitted {
+		return b.refusedAcquire(&attempt, permission, asked)
+	}
+	if kept.missing > 0 {
+		return b.insufficientAcquire(&attempt, kept.missing, asked)
+	}
+	asked = append(asked, b.keptRecords(run, kept.kept)...)
+	if !kept.feasible {
 		b.record(auditRecord{Event: "refused", Asker: who.Program, Resource: resource, Amount: amount, Answer: "holders_refused"})
 		return wire.AcquireResult{Outcome: wire.AcquireOutcomeHoldersRefused, Asked: asked}
 	}
-	// Each pass below asks whatever RES-L2
-	// still has left to ask and then decides the grant under the lock again:
-	// the freed bytes a yield reports are not this asker's until nobody else
-	// has spent them first (RES-L2). A pass where nothing was actually
-	// yielded leaves nothing to gain from asking again, so it stops there;
-	// a pass where something was taken by a concurrent grant re-enters the
-	// ask sequence, bounded by the caller's own deadline.
+
 	deadline := b.now().Add(time.Duration(waitMs) * time.Millisecond)
 	for {
-		if ctx.Err() != nil {
-			return wire.AcquireResult{Outcome: wire.AcquireOutcomeUnavailable, Asked: asked}
-		}
-		more := b.ask(ctx, who, resource, amount, pool, deadline, run)
+		more, missing, permission := b.ask(&attempt, deadline, run)
 		asked = append(asked, more...)
-		if ctx.Err() != nil {
-			return wire.AcquireResult{Outcome: wire.AcquireOutcomeUnavailable, Asked: asked}
+		if permission != leasePermitted {
+			return b.refusedAcquire(&attempt, permission, asked)
 		}
-		yielded := false
-		for _, entry := range more {
-			if entry.Answer == AnswerYielded && entry.Amount > 0 {
-				yielded = true
-				break
-			}
+		if missing > 0 {
+			return b.insufficientAcquire(&attempt, missing, asked)
 		}
-		state, samples, err = b.table.snapshot(resource, true)
-		if err != nil {
-			return wire.AcquireResult{Outcome: wire.AcquireOutcomeUnavailable, Asked: asked}
+		result := b.acquireAttempt(&attempt, false, asked)
+		if result != nil {
+			return *result
 		}
-		if result, ok := b.tryGrant(ctx, state, samples, pool, who, resource, amount, asked); ok {
-			return result
-		}
-		if ctx.Err() != nil {
-			return wire.AcquireResult{Outcome: wire.AcquireOutcomeUnavailable, Asked: asked}
-		}
+		yielded := slices.ContainsFunc(more, func(entry wire.YieldRecord) bool {
+			return entry.Answer == AnswerYielded && entry.Amount > 0
+		})
 		if !yielded || !b.now().Before(deadline) {
 			break
 		}
@@ -641,27 +759,264 @@ func (b *Book) arbitrate(ctx context.Context, who Subject, resource string, amou
 	return wire.AcquireResult{Outcome: wire.AcquireOutcomeHoldersRefused, Asked: asked}
 }
 
+type leasePermission uint8
+
+const (
+	leasePermitted leasePermission = iota
+	leaseDenied
+	leaseUnavailable
+	leaseCanceled
+	leaseReserved
+)
+
+// leaseAdmission owns one call's context, exact policy subject and decision.
+type leaseAdmission struct {
+	ctx        context.Context
+	who        Subject
+	resource   string
+	amount     int64
+	decide     func() error
+	generation uint64
+	decision   error
+	decided    bool
+	issued     bool
+}
+
+func (b *Book) leasePermission(call *leaseAdmission, wait bool) leasePermission {
+	for {
+		b.mu.Lock()
+		generation, removed := b.leaseCheck, b.removals[call.resource]
+		canceled := call.ctx.Err() != nil
+		b.mu.Unlock()
+		if canceled {
+			return leaseCanceled
+		}
+		if wait && removed != nil {
+			call.decided = false
+			if !waitRemoval(call.ctx, removed) {
+				return leaseCanceled
+			}
+			continue
+		}
+		if !call.decided || call.generation != generation {
+			call.generation = generation
+			call.decision = call.decide()
+			call.decided = true
+			continue
+		}
+		switch {
+		case errors.Is(call.decision, ErrPolicyUnavailable):
+			return leaseUnavailable
+		case call.decision != nil:
+			return leaseDenied
+		case removed != nil:
+			return leaseReserved
+		default:
+			return leasePermitted
+		}
+	}
+}
+
+// withLeaseMeasurement checks the call and its exact observation in the same
+// lock as the disposition. use may inspect or change Book memory only.
+func (b *Book) withLeaseMeasurement(call *leaseAdmission, wait bool, sibling string, use func(leaseMeasurement, error, time.Time)) leasePermission {
+	for {
+		if permission := b.leasePermission(call, wait); permission != leasePermitted {
+			return permission
+		}
+		measurement, readErr := b.measureLease(call.resource, true, true)
+		if sibling != "" {
+			measurement.yieldBaseline = b.measured(sibling, "")
+		}
+		b.mu.Lock()
+		if call.ctx.Err() != nil {
+			b.mu.Unlock()
+			return leaseCanceled
+		}
+		if call.generation != b.leaseCheck {
+			b.mu.Unlock()
+			continue
+		}
+		if b.removals[call.resource] != nil {
+			call.decided = false
+			b.mu.Unlock()
+			if !wait {
+				return leaseReserved
+			}
+			continue
+		}
+		now := b.now()
+		if !measurement.basis.same(b.creditBasisLocked(call.resource, now)) {
+			b.mu.Unlock()
+			continue
+		}
+		before := b.currentRevision()
+		if readErr == nil {
+			b.expire(now)
+		}
+		if call.ctx.Err() != nil {
+			b.unlockAfterChanges(before)
+			return leaseCanceled
+		}
+		afterExpiry := b.currentRevision()
+		use(measurement, readErr, now)
+		b.unlockAfterSave(call.ctx, before, b.currentRevision() != afterExpiry)
+		return leasePermitted
+	}
+}
+
+func (b *Book) refusedAcquire(call *leaseAdmission, permission leasePermission, asked []wire.YieldRecord) wire.AcquireResult {
+	outcome := wire.AcquireOutcomeUnavailable
+	answer := "unavailable"
+	if permission == leaseDenied {
+		outcome, answer = wire.AcquireOutcomeNotPermitted, "not_permitted"
+	}
+	if permission == leaseDenied || permission == leaseUnavailable {
+		b.record(auditRecord{Event: "refused", Asker: call.who.Program, Resource: call.resource, Amount: call.amount, Answer: answer})
+	}
+	return wire.AcquireResult{Outcome: outcome, Asked: asked}
+}
+
+func (b *Book) insufficientAcquire(call *leaseAdmission, missing int64, asked []wire.YieldRecord) wire.AcquireResult {
+	b.record(auditRecord{Event: "refused", Asker: call.who.Program, Resource: call.resource, Amount: call.amount,
+		Answer: "insufficient: " + strconv.FormatInt(missing, 10) + " bytes short even after every lease yields; nobody was asked"})
+	return wire.AcquireResult{Outcome: wire.AcquireOutcomeInsufficient, Asked: asked}
+}
+
+// The first attempt that cannot grant enters the asking queue in the same
+// locked step. Following attempts retain that place.
+func (b *Book) acquireAttempt(call *leaseAdmission, first bool, asked []wire.YieldRecord) *wire.AcquireResult {
+	var result *wire.AcquireResult
+	permission := b.withLeaseMeasurement(call, true, "", func(measurement leaseMeasurement, readErr error, now time.Time) {
+		switch {
+		case readErr != nil:
+			result = &wire.AcquireResult{Outcome: wire.AcquireOutcomeUnavailable, Asked: asked}
+		case measurement.pool > 0 && call.amount > measurement.pool && !call.issued:
+			result = &wire.AcquireResult{Outcome: wire.AcquireOutcomeInsufficient, Asked: asked}
+		case b.measuredFreeLocked(call.resource, measurement, now) >= call.amount:
+			lease := b.grantLocked(call.who, call.resource, call.amount)
+			result = &wire.AcquireResult{Outcome: wire.AcquireOutcomeAcquired, Lease: &lease, Asked: asked}
+		case first:
+			b.asking[b.table.poolOf(call.resource)]++
+			b.enterWaitingLocked(call.who, call.resource)
+		}
+	})
+	if permission != leasePermitted {
+		refused := b.refusedAcquire(call, permission, asked)
+		return &refused
+	}
+	if result != nil {
+		switch result.Outcome {
+		case wire.AcquireOutcomeAcquired:
+			b.record(auditRecord{Event: "acquired", Asker: call.who.Program, Lease: result.Lease.ID,
+				Resource: call.resource, Amount: call.amount, Answer: "acquired"})
+		case wire.AcquireOutcomeInsufficient:
+			b.record(auditRecord{Event: "refused", Asker: call.who.Program,
+				Resource: call.resource, Amount: call.amount, Answer: "insufficient"})
+		}
+	}
+	return result
+}
+
 // Free reports what a new reservation could take without yielding. It grants
 // nothing; AcquireFree remains the atomic admission decision for later work.
 func (b *Book) Free(resource string, fresh bool) (int64, error) {
 	if b == nil || b.table == nil {
 		return 0, errors.New("resource leases: nil book")
 	}
-	state, samples, err := b.table.snapshot(resource, fresh)
-	if err != nil {
-		return 0, err
+	for attempt := 0; attempt < 2; attempt++ {
+		measurement, err := b.measureLease(resource, fresh || attempt != 0, attempt == 0)
+		if err != nil {
+			return 0, err
+		}
+		b.mu.Lock()
+		before := b.currentRevision()
+		now := b.now()
+		b.expire(now)
+		if measurement.basis.same(b.creditBasisLocked(resource, now)) {
+			free := b.measuredFreeLocked(resource, measurement, now)
+			b.unlockAfterChanges(before)
+			return free, nil
+		}
+		b.unlockAfterChanges(before)
 	}
-	pool := b.pool(resource, state.Capacity)
+	// A displaced handle reading can be larger than both its instrument
+	// row and its former reservation. Without that evidence there is no
+	// safe positive lower bound on availability.
+	return 0, nil
+}
+
+type leaseMeasurement struct {
+	basis         leaseCreditBasis
+	credit        attribution
+	pool          int64
+	yieldBaseline int64
+	observed      bool
+}
+
+// measureLease captures the Book before reading the instrument. Process
+// checks and any adapter claims are resolved after releasing the Book lock.
+func (b *Book) measureLease(resource string, fresh, refresh bool) (leaseMeasurement, error) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.freeLocked(state, samples, pool), nil
+	basis := b.creditBasisLocked(resource, b.now())
+	b.mu.Unlock()
+	if fresh && refresh && b.table.refresh != nil {
+		b.table.refresh()
+	}
+	observation, err := b.table.measure(resource, fresh)
+	if err != nil {
+		return leaseMeasurement{basis: basis}, err
+	}
+	samples := observation.reading.Samples
+	var held int64
+	for _, sample := range samples {
+		held += sample.Amount
+	}
+	observed := len(samples) != 0
+	if observation.capacity <= 0 && !observed {
+		for _, claim := range b.table.claimed() {
+			if claim.Resource == resource {
+				observed = true
+				break
+			}
+		}
+	}
+	measurement := leaseMeasurement{basis: basis, pool: observation.capacity, yieldBaseline: held, observed: observed}
+	if observation.capacity > 0 {
+		measurement.credit = b.attributeCredit(basis.bound, basis.borrowed(), held, samples)
+	}
+	return measurement, nil
+}
+
+// measuredFreeLocked spends a validated observation against the current
+// leases. An unbound grant made after the reading still spends the pool.
+func (b *Book) measuredFreeLocked(resource string, measurement leaseMeasurement, now time.Time) int64 {
+	return max(0, b.measuredBalanceLocked(resource, measurement, now))
+}
+
+// The signed balance keeps excess occupancy visible when planning a yield:
+// freeing a lease must cover both the new grant and any existing deficit.
+func (b *Book) measuredBalanceLocked(resource string, measurement leaseMeasurement, now time.Time) int64 {
+	granted := map[Subject]int64{}
+	observed := measurement.observed
+	for _, live := range b.leases {
+		if !live.held && !live.RenewBy.After(now) {
+			continue
+		}
+		if b.samePool(live.Resource, resource) {
+			granted[live.subject()] += live.Amount
+		}
+		if live.Resource == resource {
+			observed = true
+		}
+	}
+	return poolBalance(measurement.pool, observed, measurement.credit, granted)
 }
 
 // AcquireFree is the no-yield acquire (CONTRACT.md RES-L6): Acquire's
-// rights decision and table read, then one grant decision under the lock
-// from what is free, and held when it does not fit. It never asks a holder,
-// so asked is always empty, and the decision and the grant are one step: no
-// read of the table can go stale between them.
+// rights decision and table read, then one grant decision under the lock.
+// It verifies the decision and measurement and counts current leases in
+// that step. It never asks a holder, and replies held during removal.
 func (b *Book) AcquireFree(ctx context.Context, who Subject, peer *identity.Peer, resource string, amount int64) wire.AcquireFreeResult {
 	asked := []wire.YieldRecord{}
 	if ctx.Err() != nil {
@@ -670,31 +1025,49 @@ func (b *Book) AcquireFree(ctx context.Context, who Subject, peer *identity.Peer
 	if resource == "" || amount < 0 || who.Program == "" {
 		return wire.AcquireFreeResult{Outcome: wire.AcquireFreeOutcomeInvalid, Asked: asked}
 	}
-	switch err := b.holdDecision(ctx, peer, resource); {
-	case errors.Is(err, ErrPolicyUnavailable):
-		b.record(auditRecord{Event: "refused", Asker: who.Program, Resource: resource, Amount: amount, Answer: "unavailable"})
-		return wire.AcquireFreeResult{Outcome: wire.AcquireFreeOutcomeUnavailable, Asked: asked}
-	case err != nil:
+	call := leaseAdmission{ctx: ctx, who: who, resource: resource, amount: amount,
+		decide: func() error { return b.holdDecision(ctx, peer, resource) }}
+	var lease wire.Lease
+	outcome := wire.AcquireFreeOutcomeUnavailable
+	permission := b.withLeaseMeasurement(&call, false, "", func(measurement leaseMeasurement, readErr error, now time.Time) {
+		switch {
+		case readErr != nil:
+			return
+		case measurement.pool > 0 && amount > measurement.pool:
+			outcome = wire.AcquireFreeOutcomeInsufficient
+		case b.asking[b.table.poolOf(resource)] > 0 || measurement.pool <= 0 &&
+			(measurement.observed || b.leasedLocked(resource, now)) ||
+			b.measuredFreeLocked(resource, measurement, now) < amount:
+			outcome = wire.AcquireFreeOutcomeHeld
+		default:
+			lease = b.grantLocked(who, resource, amount)
+			outcome = wire.AcquireFreeOutcomeAcquired
+		}
+	})
+	switch permission {
+	case leaseReserved:
+		outcome = wire.AcquireFreeOutcomeHeld
+	case leaseDenied:
+		outcome = wire.AcquireFreeOutcomeNotPermitted
 		b.record(auditRecord{Event: "refused", Asker: who.Program, Resource: resource, Amount: amount, Answer: "not_permitted"})
-		return wire.AcquireFreeResult{Outcome: wire.AcquireFreeOutcomeNotPermitted, Asked: asked}
+	case leaseUnavailable:
+		b.record(auditRecord{Event: "refused", Asker: who.Program, Resource: resource, Amount: amount, Answer: "unavailable"})
 	}
-	state, samples, err := b.table.snapshot(resource, true)
-	if err != nil {
-		return wire.AcquireFreeResult{Outcome: wire.AcquireFreeOutcomeUnavailable, Asked: asked}
-	}
-	pool := b.pool(resource, state.Capacity)
-	if pool > 0 && amount > pool {
+	return b.finishAcquireFree(who, resource, amount, lease, outcome)
+}
+
+func (b *Book) finishAcquireFree(who Subject, resource string, amount int64, lease wire.Lease, outcome wire.AcquireFreeOutcome) wire.AcquireFreeResult {
+	result := wire.AcquireFreeResult{Outcome: outcome, Asked: []wire.YieldRecord{}}
+	switch outcome {
+	case wire.AcquireFreeOutcomeAcquired:
+		result.Lease = &lease
+		b.record(auditRecord{Event: "acquired", Asker: who.Program, Lease: lease.ID, Resource: resource, Amount: amount, Answer: "acquired"})
+	case wire.AcquireFreeOutcomeHeld:
+		b.record(auditRecord{Event: "refused", Asker: who.Program, Resource: resource, Amount: amount, Answer: "held"})
+	case wire.AcquireFreeOutcomeInsufficient:
 		b.record(auditRecord{Event: "refused", Asker: who.Program, Resource: resource, Amount: amount, Answer: "insufficient"})
-		return wire.AcquireFreeResult{Outcome: wire.AcquireFreeOutcomeInsufficient, Asked: asked}
 	}
-	if result, ok := b.tryGrantFree(ctx, state, samples, pool, who, resource, amount); ok {
-		return result
-	}
-	if ctx.Err() != nil {
-		return wire.AcquireFreeResult{Outcome: wire.AcquireFreeOutcomeUnavailable, Asked: asked}
-	}
-	b.record(auditRecord{Event: "refused", Asker: who.Program, Resource: resource, Amount: amount, Answer: "held"})
-	return wire.AcquireFreeResult{Outcome: wire.AcquireFreeOutcomeHeld, Asked: asked}
+	return result
 }
 
 // holdDecision asks the configured policy for ActionHold on the resource. A
@@ -715,35 +1088,15 @@ func (b *Book) kept(ctx context.Context, program string) bool {
 	return err != nil && !errors.Is(err, ErrPolicyUnavailable)
 }
 
-// pool is what the resource's whole is, for deciding what is free: the
-// table's pool rule (Table.Pool) applied to the capacity the caller already
-// read.
-func (b *Book) pool(resource string, capacity int64) int64 {
-	return b.table.pool(resource, capacity, true)
-}
-
 // samePool reports whether two resources spend one pool, so a lease on one is
 // counted against a request for the other (CONTRACT.md RES-L2).
 func (b *Book) samePool(a, c string) bool {
 	return a == c || b.table.poolOf(a) == b.table.poolOf(c)
 }
 
-// free is what a new lease could take without asking anybody: the pool, less
-// what the instrument measured held, less the unoccupied part of every live
-// lease, including earlier leases of the same subject. Measured bytes are
-// credited once against that subject's combined grants.
-func (b *Book) free(state wire.ResourceState, samples []instrument.Sample, pool int64) int64 {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.freeLocked(state, samples, pool)
-}
-
-// freeLocked is free's arithmetic for a caller already holding the lock, so a
-// decision that reads it and a write that spends it happen as one step
-// (RES-L2's tryGrant).
-func (b *Book) freeLocked(state wire.ResourceState, samples []instrument.Sample, pool int64) int64 {
+func poolBalance(pool int64, observed bool, a attribution, granted map[Subject]int64) int64 {
 	if pool <= 0 {
-		if state.Held == 0 && len(state.Holders) == 0 {
+		if !observed {
 			// Nothing holds the resource and nothing says what the whole is.
 			// There is nobody to ask, and refusing a request against an empty
 			// table would make the service useless on a machine with no
@@ -752,15 +1105,11 @@ func (b *Book) freeLocked(state wire.ResourceState, samples []instrument.Sample,
 		}
 		return 0
 	}
-	a := b.attributeLocked(state.Resource, state.Held, samples)
 	free := pool - a.held
-	if free <= 0 {
-		return 0
-	}
-	for holder, amount := range a.granted {
+	for holder, amount := range granted {
 		if short := amount - a.measured[holder]; short > 0 {
-			if short >= free {
-				return 0
+			if free < math.MinInt64+short {
+				return math.MinInt64
 			}
 			free -= short
 		}
@@ -769,22 +1118,85 @@ func (b *Book) freeLocked(state wire.ResourceState, samples []instrument.Sample,
 }
 
 // attribution is who the instrument's samples of one pool are charged to:
-// held is the pool's global charge, granted and measured are per lease
-// subject, and owners names, for each sample in order, the subject its bytes
-// are credited to. A bound child measured through its own handle credits
-// nobody through its PID-only row; its owner is the zero Subject.
+// held is the pool's global charge, measured is the credit per subject, and
+// owners names, for each sample in order, the subject its bytes are credited
+// to. A bound child measured through its own handle is credited through that
+// measurement; its PID-only row names the lease's subject as owner and adds
+// nothing to measured (RES-T1).
 type attribution struct {
 	held     int64
-	granted  map[Subject]int64
 	measured map[Subject]int64
 	owners   []Subject
 }
 
-// attributeLocked is the crediting free decides by (RES-L2), for a caller
-// holding the lock.
-func (b *Book) attributeLocked(resource string, held int64, samples []instrument.Sample) attribution {
-	b.expire(b.now())
-	granted := map[Subject]int64{}
+// leaseCreditFact contains only the lease fields that can affect a reading.
+// Renewal, labels and controller attachment do not displace a measurement.
+type leaseCreditFact struct {
+	id       string
+	who      Subject
+	resource string
+	amount   int64
+	pid      int
+	start    string
+}
+
+func creditFact(live *record) leaseCreditFact {
+	return leaseCreditFact{live.ID, live.subject(), live.Resource, live.Amount, live.ProcessPID, live.ProcessStart}
+}
+
+type leaseCreditBasis struct {
+	bound  map[string]leaseCreditFact
+	groups map[string][]leaseCreditFact
+}
+
+func (basis leaseCreditBasis) same(current leaseCreditBasis) bool {
+	return maps.Equal(basis.bound, current.bound) && maps.EqualFunc(basis.groups, current.groups, slices.Equal)
+}
+
+func (basis leaseCreditBasis) borrowed() map[string]int64 {
+	borrowed := map[string]int64{}
+	for _, group := range basis.groups {
+		// A device holding is charged in full until its import is confirmed,
+		// which the book cannot observe (RES-L13).
+		if strings.HasPrefix(group[0].resource, instrument.CardPrefix) {
+			continue
+		}
+		for _, member := range group[1:] {
+			borrowed[member.id] += group[0].amount
+		}
+	}
+	return borrowed
+}
+
+// creditBasisLocked copies the live bindings and each holding with its live
+// members in order. The copy survives renewals but owns no mutable record.
+func (b *Book) creditBasisLocked(resource string, now time.Time) leaseCreditBasis {
+	basis := leaseCreditBasis{bound: map[string]leaseCreditFact{}, groups: map[string][]leaseCreditFact{}}
+	for _, live := range b.leases {
+		if (!live.held && !live.RenewBy.After(now)) || !b.samePool(live.Resource, resource) {
+			continue
+		}
+		fact := creditFact(live)
+		if fact.pid > 0 && fact.start != "" {
+			basis.bound[live.ID] = fact
+		}
+		if live.held {
+			continue
+		}
+		for _, member := range b.liveBorrowersLocked(live) {
+			if !member.RenewBy.After(now) {
+				continue
+			}
+			if len(basis.groups[live.ID]) == 0 {
+				basis.groups[live.ID] = []leaseCreditFact{fact}
+			}
+			basis.groups[live.ID] = append(basis.groups[live.ID], creditFact(member))
+		}
+	}
+	return basis
+}
+
+func (b *Book) attributeCredit(leases map[string]leaseCreditFact, borrowed map[string]int64, held int64, samples []instrument.Sample) attribution {
 	bound := map[string]boundCredit{}
 	canCredit := b.table.verifiedProcessSamples()
 	measured := map[Subject]int64{}
@@ -793,26 +1205,31 @@ func (b *Book) attributeLocked(resource string, held int64, samples []instrument
 	// stands and credits nobody, and the handle's figure is credited to
 	// the lease's subject once (RES-L2).
 	children := map[int]int64{}
+	// childOwners is the lease subject of each child in children.
+	childOwners := map[int]Subject{}
 	// engines are the bound leases measured through a handle; their engine
 	// processes are resolved after every lease is read (engineProcesses).
-	var engines []*record
-	for _, live := range b.leases {
-		if b.samePool(live.Resource, resource) {
-			granted[live.subject()] += live.Amount
-			if live.ProcessPID <= 0 || live.ProcessStart == "" {
-				continue
-			}
-			key := strconv.Itoa(live.ProcessPID) + "/" + live.ProcessStart
-			if canCredit {
-				if _, duplicate := bound[key]; !duplicate {
-					if current, err := b.inspect(live.ProcessPID); err == nil &&
-						current.StartID == live.ProcessStart && current.Account == live.Account {
-						bound[key] = boundCredit{live.subject(), current}
-					}
+	var engines []leaseCreditFact
+	// borrowed is, per borrower lease, the amounts of the holdings of this
+	// pool it borrows from. Where the instrument counts an import in the
+	// importer's figure too, the bound process of a borrower is charged and
+	// credited that much less, floored at zero: the holding's owner already
+	// carries those bytes (RES-L13).
+	if !b.table.attributesImports() {
+		borrowed = nil
+	}
+	discount := map[int]int64{}
+	for _, live := range leases {
+		key := strconv.Itoa(live.pid) + "/" + live.start
+		if canCredit {
+			if _, duplicate := bound[key]; !duplicate {
+				if current, err := b.inspect(live.pid); err == nil &&
+					current.StartID == live.start && current.Account == live.who.Account {
+					bound[key] = boundCredit{live.who, current}
 				}
-			} else if b.child != nil {
-				engines = append(engines, live)
 			}
+		} else if b.child != nil {
+			engines = append(engines, live)
 		}
 	}
 	// rowOwners are engine processes whose handle measurement failed: their
@@ -827,29 +1244,45 @@ func (b *Book) attributeLocked(resource string, held int64, samples []instrument
 			if _, duplicate := rowOwners[p.PID]; duplicate {
 				continue
 			}
+			less := int64(0)
+			if p.PID == live.pid {
+				less = borrowed[live.id]
+			}
 			if used, err := b.child(p.PID, p.StartID); err == nil && used >= 0 {
 				children[p.PID] = used
-				measured[live.subject()] += used
+				childOwners[p.PID] = live.who
+				if less > 0 {
+					discount[p.PID] = less
+				}
+				measured[live.who] += max(0, used-less)
 			} else if p.confirmed {
-				rowOwners[p.PID] = live.subject()
+				rowOwners[p.PID] = live.who
+				if less > 0 {
+					discount[p.PID] = less
+				}
 			}
 		}
 	}
 	rows := map[int]int64{}
 	for _, sample := range samples {
-		if _, child := children[sample.PID]; child && sample.StartID == "" {
+		_, child := children[sample.PID]
+		_, owned := rowOwners[sample.PID]
+		if (child || owned) && sample.StartID == "" {
 			rows[sample.PID] += sample.Amount
 		}
 	}
 	for pid, used := range children {
-		// The global charge is at least the larger of the two figures.
-		if over := used - rows[pid]; over > 0 {
-			held += over
-		}
+		// The global charge is the larger of the two figures, less what a
+		// borrower imported from a holding (RES-L13).
+		held += max(0, max(used, rows[pid])-discount[pid]) - rows[pid]
+	}
+	for pid := range rowOwners {
+		held -= min(rows[pid], discount[pid])
 	}
 	owners := make([]Subject, len(samples))
 	for i, sample := range samples {
 		if _, child := children[sample.PID]; child && sample.StartID == "" {
+			owners[i] = childOwners[sample.PID]
 			continue
 		}
 		owner := Subject{Program: sample.Program, Account: sample.Account}
@@ -870,34 +1303,47 @@ func (b *Book) attributeLocked(resource string, held int64, samples []instrument
 		owners[i] = owner
 		measured[owner] += sample.Amount
 	}
-	return attribution{held: held, granted: granted, measured: measured, owners: owners}
+	for pid, subject := range rowOwners {
+		measured[subject] -= min(rows[pid], discount[pid])
+	}
+	return attribution{held: held, measured: measured, owners: owners}
 }
 
-// credited is, for each sample of resource in order, the id of the live lease
-// its bytes are credited to, or "" for memory no lease covers: foreign memory
-// (RES-T1). A subject with more than one lease on the pool is named by its
-// oldest.
-func (b *Book) credited(resource string, samples []instrument.Sample) []string {
+// prepareTableCredit captures the Book before Table reads. The result names
+// each sampled subject's oldest lease only while its evidence still matches.
+func (b *Book) prepareTableCredit(resource string) tableCredit {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	a := b.attributeLocked(resource, 0, samples)
-	oldest := map[Subject]*record{}
-	for _, live := range b.leases {
-		if !b.samePool(live.Resource, resource) {
-			continue
+	basis := b.creditBasisLocked(resource, b.now())
+	b.mu.Unlock()
+	return func(samples []instrument.Sample) ([]string, bool) {
+		credit := b.attributeCredit(basis.bound, basis.borrowed(), 0, samples)
+		b.mu.Lock()
+		before := b.currentRevision()
+		now := b.now()
+		b.expire(now)
+		if !basis.same(b.creditBasisLocked(resource, now)) {
+			b.unlockAfterChanges(before)
+			return nil, false
 		}
-		if was, ok := oldest[live.subject()]; !ok || live.Since.Before(was.Since) ||
-			live.Since.Equal(was.Since) && live.ID < was.ID {
-			oldest[live.subject()] = live
+		oldest := map[Subject]*record{}
+		for _, live := range b.leases {
+			if !b.samePool(live.Resource, resource) {
+				continue
+			}
+			if was, ok := oldest[live.subject()]; !ok || live.Since.Before(was.Since) ||
+				live.Since.Equal(was.Since) && live.ID < was.ID {
+				oldest[live.subject()] = live
+			}
 		}
+		out := make([]string, len(samples))
+		for i, owner := range credit.owners {
+			if live, ok := oldest[owner]; ok {
+				out[i] = live.ID
+			}
+		}
+		b.unlockAfterChanges(before)
+		return out, true
 	}
-	out := make([]string, len(samples))
-	for i, owner := range a.owners {
-		if live, ok := oldest[owner]; ok {
-			out[i] = live.ID
-		}
-	}
-	return out
 }
 
 // engineProcess is one process of a bound engine: the bound process or one
@@ -917,12 +1363,12 @@ type engineProcess struct {
 // process of a Python engine and the interpreter it starts holds the
 // memory; without the child, that memory was charged as foreign use beside
 // the lease's full reservation (RES-L2). Only one level is followed.
-func (b *Book) engineProcesses(live *record, samples []instrument.Sample) []engineProcess {
-	bound, err := b.inspect(live.ProcessPID)
-	if err != nil || bound.PID != live.ProcessPID || bound.StartID != live.ProcessStart || bound.Account != live.Account {
-		return []engineProcess{{PID: live.ProcessPID, StartID: live.ProcessStart}}
+func (b *Book) engineProcesses(live leaseCreditFact, samples []instrument.Sample) []engineProcess {
+	bound, err := b.inspect(live.pid)
+	if err != nil || bound.PID != live.pid || bound.StartID != live.start || bound.Account != live.who.Account {
+		return []engineProcess{{PID: live.pid, StartID: live.start}}
 	}
-	out := []engineProcess{{PID: live.ProcessPID, StartID: live.ProcessStart, confirmed: true}}
+	out := []engineProcess{{PID: live.pid, StartID: live.start, confirmed: true}}
 	path := engineFolder(bound.Image)
 	if path == "" {
 		return out
@@ -942,12 +1388,12 @@ func (b *Book) engineProcesses(live *record, samples []instrument.Sample) []engi
 		folder = base
 	}
 	for _, sample := range samples {
-		if sample.PID <= 0 || sample.PID == live.ProcessPID || sample.StartID != "" {
+		if sample.PID <= 0 || sample.PID == live.pid || sample.StartID != "" {
 			continue
 		}
 		child, err := b.inspect(sample.PID)
-		if err != nil || child.PID != sample.PID || child.ParentPID != live.ProcessPID || child.StartID == "" ||
-			child.Account != live.Account || child.Started.IsZero() || child.Started.Before(bound.Started) ||
+		if err != nil || child.PID != sample.PID || child.ParentPID != live.pid || child.StartID == "" ||
+			child.Account != live.who.Account || child.Started.IsZero() || child.Started.Before(bound.Started) ||
 			!insideFolder(child.Image, folder) {
 			continue
 		}
@@ -1128,21 +1574,91 @@ func sameCreditProcess(a, c instrument.ProcessInfo) bool {
 // ask puts the yield requests of one Acquire, in the contract's order: the
 // leases on this resource in the order their grants say, then it stops
 // (RES-L2). It returns every ask it made, whatever each answered.
-func (b *Book) ask(ctx context.Context, who Subject, resource string, amount, pool int64, deadline time.Time, run *arbitration) []wire.YieldRecord {
+func (b *Book) ask(call *leaseAdmission, deadline time.Time, run *arbitration) ([]wire.YieldRecord, int64, leasePermission) {
 	asked := []wire.YieldRecord{}
-	set, _, _ := b.plan(resource, amount, pool, run)
-	for _, live := range set {
-		if !b.now().Before(deadline) {
+	issued := map[string]bool{}
+	for b.now().Before(deadline) {
+		plan, permission := b.plan(call, run, issued)
+		if permission != leasePermitted {
+			return asked, 0, permission
+		}
+		if !plan.feasible {
+			if !call.issued {
+				return asked, plan.missing, leasePermitted
+			}
+			return asked, 0, leasePermitted
+		}
+		var replan bool
+		for _, live := range plan.borrowersFirst() {
+			question, disposition, permission := b.poseForAcquire(call, plan, live, deadline, run.pending)
+			if permission != leasePermitted || disposition == yieldStop {
+				return asked, 0, permission
+			}
+			if disposition == yieldReplan {
+				replan = true
+				break
+			}
+			if question.q != nil {
+				call.issued = true
+				issued[live.ID] = true
+				asked = append(asked, b.awaitAnswer(call.ctx, question, deadline, run))
+				if run.pending != nil && call.ctx.Err() == nil {
+					b.clearPendingWord(run.pending)
+				}
+				replan = true
+				break
+			}
+		}
+		if !replan {
 			break
 		}
-		// A lease in the same pool on a sibling resource is asked about
-		// its own resource, whose instrument shows the bytes leave.
-		asked = append(asked, b.askLease(ctx, who, live, live.Resource, deadline, run))
-		if state, samples, err := b.table.snapshot(resource, true); err == nil && b.free(state, samples, pool) >= amount {
-			return asked
-		}
 	}
-	return asked
+	return asked, 0, leasePermitted
+}
+
+type yieldDisposition uint8
+
+const (
+	yieldSkip yieldDisposition = iota
+	yieldReplan
+	yieldStop
+)
+
+// poseForAcquire publishes only while the whole cover matches the current
+// decision, measurement and lease roster.
+func (b *Book) poseForAcquire(call *leaseAdmission, plan leasePlan, live *record, deadline time.Time, pending *pendingAcquire) (posed, yieldDisposition, leasePermission) {
+	began := b.now()
+	var sibling string
+	if live.Resource != call.resource {
+		sibling = live.Resource
+	}
+	var question posed
+	disposition := yieldSkip
+	permission := b.withLeaseMeasurement(call, true, sibling, func(measurement leaseMeasurement, readErr error, now time.Time) {
+		if !now.Before(deadline) {
+			disposition = yieldStop
+			return
+		}
+		space := b.yieldSpaceLocked(call.resource, measurement, readErr, now)
+		if space.readable && (space.pool > 0 && call.amount > space.pool || space.balance >= call.amount) {
+			disposition = yieldStop
+			return
+		}
+		if plan.generation != call.generation || !plan.stillCovers(space, call.amount) ||
+			!plan.basis.same(measurement.basis) || !b.matchesLeaseRosterLocked(call.resource, now, plan.roster) {
+			disposition = yieldReplan
+			return
+		}
+		if len(b.liveBorrowersLocked(live)) != 0 {
+			return
+		}
+		b.noteWaitingLocked(call.who, live.Resource, live.subject())
+		question = b.poseLocked(call.who, live, live.Resource, pending, nil, began, live.Label, measurement.yieldBaseline)
+	})
+	if question.q != nil {
+		b.observe.Advance()
+	}
+	return question, disposition, permission
 }
 
 // measured is what the instrument attributes to this resource now. A holder's
@@ -1160,15 +1676,20 @@ func (b *Book) measured(resource, _ string) int64 {
 // settled waits for the bytes to leave the instrument and returns how many
 // did. It returns as soon as the figure falls, which the measurement showed
 // happens within one poll of the engine's own answer.
-func (b *Book) settled(ctx context.Context, resource string, before int64, deadline time.Time) int64 {
+func (b *Book) settled(ctx context.Context, host *Host, resource string, before int64, deadline time.Time) int64 {
 	bound := b.now().Add(b.settle)
 	if bound.After(deadline) {
 		bound = deadline
 	}
 	for {
-		after := b.measured(resource, "")
-		if freed := before - after; freed > 0 {
-			return freed
+		if ctx.Err() != nil || !host.admitsBorrowerOperation() {
+			return 0
+		}
+		state, err := b.table.Holders(resource, true)
+		if err == nil {
+			if freed := before - state.Held; freed > 0 {
+				return freed
+			}
 		}
 		if !b.now().Before(bound) {
 			return 0
@@ -1193,46 +1714,176 @@ func (b *Book) settled(ctx context.Context, resource string, before int64, deadl
 // feasible is false when even every lease yielding leaves amount short;
 // short is then how many bytes are missing. A non-nil run leaves out the
 // leases whose memory the person keeps (RES-L3).
-func (b *Book) plan(resource string, amount, pool int64, run *arbitration) (set []*record, feasible bool, short int64) {
-	state, samples, err := b.table.snapshot(resource, true)
-	if err != nil || pool <= 0 {
-		// A machine with no pool never reads insufficient (RES-L2): every
-		// lease is asked in order.
-		return b.askable(resource, run), true, 0
+type leasePlan struct {
+	set        []*record
+	kept       []*record
+	feasible   bool
+	short      int64
+	missing    int64
+	generation uint64
+	space      yieldSpace
+	cover      coverRange
+	basis      leaseCreditBasis
+	roster     map[string]*record
+}
+
+type yieldSpace struct {
+	pool     int64
+	balance  int64
+	readable bool
+}
+
+func (space yieldSpace) shortfall(amount int64) (int64, bool) {
+	if space.balance < amount-math.MaxInt64 {
+		return math.MaxInt64, false
 	}
-	short = amount - b.free(state, samples, pool)
-	if short <= 0 {
-		return nil, true, 0
+	return amount - space.balance, true
+}
+
+func (plan leasePlan) stillCovers(space yieldSpace, amount int64) bool {
+	if space.readable != plan.space.readable || (space.pool > 0) != (plan.space.pool > 0) {
+		return false
 	}
-	order := b.askable(resource, run)
-	var all int64
-	for _, live := range order {
-		all += live.Amount
+	if !space.readable || space.pool <= 0 {
+		return true
 	}
-	if all < short {
-		return nil, false, short - all
+	short, ok := space.shortfall(amount)
+	return ok && short > plan.cover.above && short <= plan.cover.through
+}
+
+func (b *Book) yieldSpaceLocked(resource string, measurement leaseMeasurement, readErr error, now time.Time) yieldSpace {
+	if readErr != nil {
+		return yieldSpace{}
 	}
-	return smallestCover(order, short), true, short
+	return yieldSpace{pool: measurement.pool, balance: b.measuredBalanceLocked(resource, measurement, now), readable: true}
+}
+
+func (b *Book) plan(call *leaseAdmission, run *arbitration, issued map[string]bool) (leasePlan, leasePermission) {
+	for {
+		if run != nil {
+			if permission := b.leasePermission(call, true); permission != leasePermitted {
+				return leasePlan{}, permission
+			}
+			// Cache the person's existing keep switch for each holder.
+			// Newly encountered programs are decided outside the Book.
+			for _, live := range b.leaseOrder(call.resource) {
+				b.keeps(run, live)
+			}
+		}
+		var plan leasePlan
+		var unresolved bool
+		permission := b.withLeaseMeasurement(call, true, "", func(measurement leaseMeasurement, readErr error, now time.Time) {
+			order := b.livePoolLeasesLocked(call.resource, now)
+			plan.generation = call.generation
+			plan.space = b.yieldSpaceLocked(call.resource, measurement, readErr, now)
+			plan.basis = measurement.basis
+			if issued != nil {
+				plan.roster = make(map[string]*record, len(order))
+				for _, live := range order {
+					plan.roster[live.ID] = live
+				}
+			}
+			var askable []*record
+			for _, live := range order {
+				if run != nil && !live.subject().same(run.who) {
+					kept, decided := run.keeps[live.Program]
+					if !decided {
+						unresolved = true
+						return
+					}
+					if kept {
+						plan.kept = append(plan.kept, live)
+						continue
+					}
+				}
+				if issued != nil && (issued[live.ID] || plan.blockedHolding(live, run, issued)) {
+					continue
+				}
+				askable = append(askable, live)
+			}
+			if !plan.space.readable || plan.space.pool <= 0 {
+				plan.set, plan.feasible = askable, true
+				return
+			}
+			short, ok := plan.space.shortfall(call.amount)
+			if !ok {
+				plan.short, plan.missing = short, short
+				return
+			}
+			if call.amount > plan.space.pool {
+				plan.short, plan.missing = call.amount-plan.space.pool, call.amount-plan.space.pool
+				return
+			}
+			if short <= 0 {
+				plan.feasible = true
+				return
+			}
+			var total int64
+			for _, live := range order {
+				total += min(live.Amount, short-total)
+			}
+			plan.missing = short - total
+			var all int64
+			for _, live := range askable {
+				all += min(live.Amount, short-all)
+			}
+			if all < short {
+				plan.short = short - all
+				return
+			}
+			plan.set, plan.feasible, plan.short = askable, true, short
+		})
+		if !unresolved {
+			orderLeases(plan.kept)
+			orderLeases(plan.set)
+			if plan.feasible && plan.short > 0 {
+				plan.set, plan.cover = smallestCover(plan.set, plan.short)
+			}
+			return plan, permission
+		}
+	}
+}
+
+func (b *Book) matchesLeaseRosterLocked(resource string, now time.Time, roster map[string]*record) bool {
+	current := b.livePoolLeasesLocked(resource, now)
+	if len(current) != len(roster) {
+		return false
+	}
+	for _, live := range current {
+		if roster[live.ID] != live {
+			return false
+		}
+	}
+	return true
+}
+
+// coverRange is the shortfall interval in which the selected set is still
+// the same output of the existing ranking.
+type coverRange struct {
+	above   int64
+	through int64
 }
 
 // smallestCover is the subset of order whose grants sum to at least short
 // with the fewest bytes, then the fewest leases, kept in order. A long
 // order is covered greedily in order instead.
-func smallestCover(order []*record, short int64) []*record {
+func smallestCover(order []*record, short int64) ([]*record, coverRange) {
 	const exact = 16
 	if len(order) > exact {
 		var out []*record
-		var sum int64
+		var before, sum int64
 		for _, live := range order {
 			if sum >= short {
 				break
 			}
 			out = append(out, live)
+			before = sum
 			sum += live.Amount
 		}
-		return out
+		return out, coverRange{above: before, through: sum}
 	}
 	best, bestSum, bestCount := -1, int64(0), 0
+	var below int64
 	for mask := 1; mask < 1<<len(order); mask++ {
 		var sum int64
 		count := 0
@@ -1243,6 +1894,7 @@ func smallestCover(order []*record, short int64) []*record {
 			}
 		}
 		if sum < short {
+			below = max(below, sum)
 			continue
 		}
 		if best < 0 || sum < bestSum || sum == bestSum && count < bestCount {
@@ -1255,35 +1907,21 @@ func smallestCover(order []*record, short int64) []*record {
 			out = append(out, live)
 		}
 	}
-	return out
+	return out, coverRange{above: below, through: bestSum}
 }
 
 // askable is leaseOrder less the leases whose memory the person keeps from
 // run's asker; a nil run leaves out none.
-func (b *Book) askable(resource string, run *arbitration) []*record {
-	order := b.leaseOrder(resource)
-	if run == nil {
-		return order
-	}
-	out := order[:0:0]
-	for _, live := range order {
-		if !b.keeps(run, live) {
-			out = append(out, live)
-		}
-	}
-	return out
-}
-
 // keptRecords is one refused record for each lease on resource's pool whose
 // memory the person keeps from run's asker: the holder is never asked, and
 // the record says why (RES-L3).
-func (b *Book) keptRecords(run *arbitration, resource string) []wire.YieldRecord {
+func (b *Book) keptRecords(run *arbitration, kept []*record) []wire.YieldRecord {
 	var out []wire.YieldRecord
-	for _, live := range b.leaseOrder(resource) {
-		if !b.keeps(run, live) {
-			continue
+	for _, live := range kept {
+		word := AnswerRefused
+		if title := identity.ProgramFileTitle(live.Program); title != "" {
+			word += ": the person keeps " + title + "'s memory"
 		}
-		word := AnswerRefused + ": the person keeps " + programTitle(live.Program) + "'s memory"
 		b.record(auditRecord{Event: "ask", Asker: run.who.Program, Holder: live.Program, Lease: live.ID,
 			Resource: live.Resource, Requested: live.Amount, Answer: word})
 		out = append(out, wire.YieldRecord{Holder: live.Program, Answer: word})
@@ -1291,39 +1929,28 @@ func (b *Book) keptRecords(run *arbitration, resource string) []wire.YieldRecord
 	return out
 }
 
-// programTitle is how a sentence names a program the book names by its image
-// path: the file name without .exe. A package family reads as its package
-// name.
-func programTitle(program string) string {
-	name := program
-	if i := strings.LastIndexAny(name, `/\`); i >= 0 {
-		name = name[i+1:]
-	} else {
-		name = strings.TrimPrefix(name, identity.PackagedProgramPrefix)
-		if i := strings.LastIndexByte(name, '_'); i > 0 && len(name)-i-1 == publisherIDLength {
-			name = name[:i]
-		}
-	}
-	name = strings.TrimSuffix(strings.TrimSuffix(name, ".exe"), ".EXE")
-	if name == "" {
-		return program
-	}
-	return name
-}
-
 // leaseOrder is the live leases on this resource's pool, in the order their
 // grants say. A grant that names no order is asked after the grants that do,
 // and two leases under one grant are asked oldest first.
 func (b *Book) leaseOrder(resource string) []*record {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.expire(b.now())
+	out := b.livePoolLeasesLocked(resource, b.now())
+	b.mu.Unlock()
+	orderLeases(out)
+	return out
+}
+
+func (b *Book) livePoolLeasesLocked(resource string, now time.Time) []*record {
 	var out []*record
 	for _, live := range b.leases {
-		if b.samePool(live.Resource, resource) {
+		if (live.held || live.RenewBy.After(now)) && b.samePool(live.Resource, resource) {
 			out = append(out, live)
 		}
 	}
+	return out
+}
+
+func orderLeases(out []*record) {
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Grant != out[j].Grant {
 			if out[i].Grant == "" || out[j].Grant == "" {
@@ -1333,27 +1960,67 @@ func (b *Book) leaseOrder(resource string) []*record {
 		}
 		return out[i].Since.Before(out[j].Since)
 	})
-	return out
 }
 
 // askLease puts one yield request to a holder that implements the contract and
 // waits for its answer. A holder that never observes is recorded unanswered
 // (RES-L3).
 func (b *Book) askLease(ctx context.Context, who Subject, live *record, resource string, deadline time.Time, run *arbitration) wire.YieldRecord {
+	if run == nil || run.pending == nil {
+		return b.awaitAnswer(ctx, b.pose(who, live, resource, nil, nil), deadline, run)
+	}
+	defer func() {
+		if ctx.Err() == nil {
+			b.clearPendingWord(run.pending)
+		}
+	}()
+	return b.awaitAnswer(ctx, b.pose(who, live, resource, run.pending, nil), deadline, run)
+}
+
+// A posed yield request: the question waiting for one holder's answer and
+// what the asker read before it was put.
+type posed struct {
+	who      Subject
+	live     *record
+	resource string
+	q        *question
+	began    time.Time
+	label    string
+	before   int64
+}
+
+// pose puts one yield request to live's holder; from its return the
+// request is in the page Observe reads.
+func (b *Book) pose(who Subject, live *record, resource string, pending *pendingAcquire, host *Host) posed {
 	began := b.now()
 	b.mu.Lock()
 	label := live.Label
 	b.mu.Unlock()
 	before := b.measured(resource, live.Program)
-	b.noteWaiting(who, resource, live.Program)
+	b.noteWaiting(who, resource, live.subject())
 	b.mu.Lock()
+	question := b.poseLocked(who, live, resource, pending, host, began, label, before)
+	b.mu.Unlock()
+	b.observe.Advance()
+	return question
+}
+
+func (b *Book) poseLocked(who Subject, live *record, resource string, pending *pendingAcquire, host *Host, began time.Time, label string, before int64) posed {
 	b.seq++
-	q := &question{holder: live.subject(), lease: live.ID, seq: b.seq, done: make(chan struct{}), before: before,
+	q := &question{holder: live.subject(), lease: live.ID, seq: b.seq, done: make(chan struct{}), before: before, host: host,
 		request: wire.YieldRequest{ID: "ask-" + strconv.FormatUint(b.seq, 10), Resource: resource,
 			Amount: live.Amount, Reason: who.Program, At: stamp(began), Lease: live.ID}}
 	b.waiting[q.seq] = q
-	b.mu.Unlock()
-	b.observe.Advance()
+	if pending != nil && strings.HasPrefix(resource, cardPrefix) && !live.subject().same(who) {
+		b.setPendingWordLocked(pending, WaitingAnotherApp)
+	}
+	return posed{who: who, live: live, resource: resource, q: q, began: began, label: label, before: before}
+}
+
+// awaitAnswer waits for the answer to a posed request until deadline,
+// confirms a yield against the instrument and records it (RES-L3).
+func (b *Book) awaitAnswer(ctx context.Context, asked posed, deadline time.Time, run *arbitration) wire.YieldRecord {
+	who, live, resource, q, began, label, before := asked.who, asked.live, asked.resource, asked.q, asked.began, asked.label, asked.before
 	defer func() {
 		b.mu.Lock()
 		delete(b.waiting, q.seq)
@@ -1372,29 +2039,43 @@ func (b *Book) askLease(ctx context.Context, who Subject, live *record, resource
 	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
+	timedOut := false
 	select {
 	case <-q.done:
 	case <-timer.C:
-		return answer(AnswerUnanswered, 0)
+		timedOut = true
 	case <-ctx.Done():
-		return answer(AnswerUnanswered, 0)
 	}
 	b.mu.Lock()
+	select {
+	case <-q.done:
+	default:
+		q.ended = true
+		b.mu.Unlock()
+		record := answer(AnswerUnanswered, 0)
+		if timedOut {
+			b.endUnansweredSelfBound(live, q, began)
+		}
+		return record
+	}
 	recordedAnswer, recordedReason := q.answer, q.reason
 	b.mu.Unlock()
 	if recordedAnswer == wire.YieldAnswerRefused {
 		word := AnswerRefused
+		if recordedReason == legacyBusyReason {
+			recordedReason = reasonBusyRequest
+		}
 		if recordedReason != "" {
 			word += ": " + oneLine(recordedReason)
 		}
 		return answer(word, 0)
 	}
 	// yielded is confirmed against the instrument before the asker is told.
-	freed := b.settled(ctx, resource, before, deadline)
+	freed := b.settled(ctx, q.host, resource, before, deadline)
 	if freed <= 0 {
 		return answer(AnswerUnanswered, 0)
 	}
-	b.release(live.ID, "yielded")
+	b.release(ctx, live.ID, "yielded")
 	record := answer(AnswerYielded, freed)
 	if run != nil {
 		run.freed = append(run.freed, freedYield{holder: live.Program, lease: live.ID, label: label,
@@ -1403,74 +2084,36 @@ func (b *Book) askLease(ctx context.Context, who Subject, live *record, resource
 	return record
 }
 
-// tryGrant decides and writes a grant as one step under the lock: the bytes
-// free at that moment (freeLocked, against the same state and pool the
-// caller already read) and the lease that spends them are one critical
-// section, so a concurrent tryGrant on the same book cannot also spend them
-// (RES-L2). It reports whether the grant was made; a caller that loses the
-// race asks again or reads holders_refused.
-func (b *Book) tryGrant(ctx context.Context, state wire.ResourceState, samples []instrument.Sample, pool int64, who Subject, resource string, amount int64, asked []wire.YieldRecord) (wire.AcquireResult, bool) {
+// endUnansweredSelfBound ends a lease bound to its holder's own process
+// whose yield request stayed unanswered for the asker's whole YieldWait:
+// the holder's silence ends it, as a missed renewal ends a clock lease
+// (RES-L3, RES-L4). Silence is judged as a renewal is: the request stood
+// at least one lease lifetime and the holder's Observe never returned it.
+// An asker's short YieldWait, or a holder that read the request and is
+// still deciding, ends nothing. A holder that refused, or answers later,
+// keeps its lease.
+func (b *Book) endUnansweredSelfBound(live *record, q *question, began time.Time) {
 	b.mu.Lock()
-	if ctx.Err() != nil {
-		b.mu.Unlock()
-		return wire.AcquireResult{}, false
+	silent := !q.delivered && b.now().Sub(began) >= b.lifetime
+	ended := silent && b.leases[live.ID] == live && live.HolderPID > 0 && live.ProcessPID == 0
+	if ended {
+		delete(b.leases, live.ID)
+		b.save()
 	}
-	if b.freeLocked(state, samples, pool) < amount {
-		b.mu.Unlock()
-		return wire.AcquireResult{}, false
-	}
-	lease := b.grantLocked(who, resource, amount)
 	b.mu.Unlock()
-	b.record(auditRecord{Event: "acquired", Asker: who.Program, Lease: lease.ID, Resource: resource, Amount: amount, Answer: "acquired"})
-	return wire.AcquireResult{Outcome: wire.AcquireOutcomeAcquired, Lease: &lease, Asked: asked}, true
-}
-
-// tryGrantOrAsk is Acquire's first grant decision. When the grant does not
-// fit and the call is still live, it counts the caller as asking on resource
-// before it releases the lock, so no no-yield acquire can be decided between
-// the failed decision and the ask (RES-L6). entered reports that count; the
-// caller removes it when it returns.
-func (b *Book) tryGrantOrAsk(ctx context.Context, state wire.ResourceState, samples []instrument.Sample, pool int64, who Subject, resource string, amount int64, asked []wire.YieldRecord) (result wire.AcquireResult, ok, entered bool) {
-	b.mu.Lock()
-	if ctx.Err() != nil {
-		b.mu.Unlock()
-		return wire.AcquireResult{}, false, false
+	if ended {
+		b.record(auditRecord{Event: "released", Asker: live.Program, Lease: live.ID, Resource: live.Resource,
+			Amount: live.Amount, Answer: "yield unanswered"})
 	}
-	if b.freeLocked(state, samples, pool) < amount {
-		b.asking[b.table.poolOf(resource)]++
-		b.enterWaitingLocked(who, resource)
-		b.mu.Unlock()
-		return wire.AcquireResult{}, false, true
-	}
-	lease := b.grantLocked(who, resource, amount)
-	b.mu.Unlock()
-	b.record(auditRecord{Event: "acquired", Asker: who.Program, Lease: lease.ID, Resource: resource, Amount: amount, Answer: "acquired"})
-	return wire.AcquireResult{Outcome: wire.AcquireOutcomeAcquired, Lease: &lease, Asked: asked}, true, false
-}
-
-// tryGrantFree is AcquireFree's one step under the lock: nothing granted
-// while a plain Acquire of the resource asks holders to yield, else
-// tryGrant's arithmetic (RES-L6).
-func (b *Book) tryGrantFree(ctx context.Context, state wire.ResourceState, samples []instrument.Sample, pool int64, who Subject, resource string, amount int64) (wire.AcquireFreeResult, bool) {
-	b.mu.Lock()
-	if ctx.Err() != nil || b.asking[b.table.poolOf(resource)] > 0 || pool <= 0 && b.leasedLocked(resource) || b.freeLocked(state, samples, pool) < amount {
-		b.mu.Unlock()
-		return wire.AcquireFreeResult{}, false
-	}
-	lease := b.grantLocked(who, resource, amount)
-	b.mu.Unlock()
-	b.record(auditRecord{Event: "acquired", Asker: who.Program, Lease: lease.ID, Resource: resource, Amount: amount, Answer: "acquired"})
-	return wire.AcquireFreeResult{Outcome: wire.AcquireFreeOutcomeAcquired, Lease: &lease, Asked: []wire.YieldRecord{}}, true
 }
 
 // leasedLocked reports whether a live lease of resource exists. A resource
 // with no pool is free to a no-yield acquire only while nothing holds it,
 // and a lease granted since the table was read holds it (RES-L6). The
 // caller holds the lock.
-func (b *Book) leasedLocked(resource string) bool {
-	b.expire(b.now())
+func (b *Book) leasedLocked(resource string, now time.Time) bool {
 	for _, live := range b.leases {
-		if b.samePool(live.Resource, resource) {
+		if (live.held || live.RenewBy.After(now)) && b.samePool(live.Resource, resource) {
 			return true
 		}
 	}
@@ -1494,31 +2137,83 @@ func (b *Book) grantLocked(who Subject, resource string, amount int64) wire.Leas
 // (RES-L7): a refusal ends the lease now. A decision that cannot be obtained
 // leaves the lease standing with its renew_by unmoved and reports it applied,
 // so one transient outage costs the holder nothing, and the lease ends at
-// that renew_by only when every decision in the lifetime fails.
+// that renew_by only when every decision in the lifetime fails. A refused
+// renewal does not wait for its record while a Host serves.
 func (b *Book) Renew(who Subject, id string) wire.LeaseChange {
-	unavailable := false
-	if err := b.standingOf(who, id); err != nil {
-		if !errors.Is(err, ErrPolicyUnavailable) {
-			b.release(id, "revoked")
-			return wire.LeaseChange{}
-		}
-		unavailable = true
-	}
+	return b.renew(context.Background(), who, id)
+}
+
+func (b *Book) renew(ctx context.Context, who Subject, id string) wire.LeaseChange {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.expire(b.now())
-	live, ok := b.leases[id]
-	if !ok || !live.subject().same(who) {
+	checked := b.leases[id]
+	host := b.wakeHost
+	b.mu.Unlock()
+	if checked == nil || !checked.subject().same(who) {
 		return wire.LeaseChange{}
 	}
-	if unavailable {
-		lease := live.lease()
-		return wire.LeaseChange{Applied: true, Lease: &lease}
+	var err error
+	if ctx.Err() != nil {
+		err = ErrPolicyUnavailable
+	} else if !checked.held {
+		if b.standing == nil {
+			err = ErrPolicyUnavailable
+		} else {
+			err = b.standing(ctx, who, ActionHold, checked.Resource)
+		}
 	}
-	live.RenewBy = b.now().Add(b.lifetime)
-	b.save()
-	lease := live.lease()
-	return wire.LeaseChange{Applied: true, Lease: &lease}
+	b.mu.Lock()
+	if b.leases[id] != checked {
+		b.mu.Unlock()
+		return wire.LeaseChange{}
+	}
+	before := b.currentRevision()
+	now := b.now()
+	b.expire(now)
+	result, changed, revoked := b.applyRenewal(ctx, host, checked, now, err)
+	if changed {
+		b.save()
+	}
+	var tried <-chan struct{}
+	if revoked {
+		tried = b.queueRecord(revokedLeaseRecord(checked))
+	}
+	waitRecord := b.waitsForLeaseRecords()
+	b.unlockAfterSave(ctx, before, changed && !revoked)
+	waitLeaseRecord(waitRecord, tried)
+	return result
+}
+
+// applyRenewal commits a Standing result with the Book locked. The wake
+// boundary orders the update against Host cancellation.
+func (b *Book) applyRenewal(ctx context.Context, host *Host, checked *record, now time.Time, decision error) (result wire.LeaseChange, changed, revoked bool) {
+	if host != nil {
+		host.wakeAdmission.Lock()
+		defer host.wakeAdmission.Unlock()
+	}
+	if !b.standingLease(checked, now) {
+		return wire.LeaseChange{}, false, false
+	}
+	if ctx.Err() != nil || errors.Is(decision, ErrPolicyUnavailable) ||
+		decision == nil && !b.standingPermit(host) || decision != nil && !b.standingRefusal(host) {
+		lease := checked.lease()
+		return wire.LeaseChange{Applied: true, Lease: &lease}, false, false
+	}
+	if decision != nil {
+		delete(b.leases, checked.ID)
+		return wire.LeaseChange{}, true, true
+	}
+	if host != nil {
+		checked.restored = false
+	}
+	if checked.watched {
+		// A watched lease lives as long as its bound process; its renew_by
+		// stays as written at the bind.
+		lease := checked.lease()
+		return wire.LeaseChange{Applied: true, Lease: &lease}, false, false
+	}
+	checked.RenewBy = now.Add(b.lifetime)
+	lease := checked.lease()
+	return wire.LeaseChange{Applied: true, Lease: &lease}, true, false
 }
 
 // bindProcess associates one directly spawned process with the caller's own
@@ -1527,14 +2222,16 @@ func (b *Book) Renew(who Subject, id string) wire.LeaseChange {
 // lease. recheck keeps the caller's bound process pinned while its parent
 // relation is inspected; on Linux the peer exposes no raw start key, and
 // this kernel-held pidfd is what establishes that the inspected PID is it.
-func (b *Book) bindProcess(who Subject, caller identity.Process, id string, pid int64, recheck func() error) wire.ProcessBindResult {
+func (b *Book) bindProcess(ctx context.Context, who Subject, caller identity.Process, id string, pid int64, recheck func() error) wire.ProcessBindResult {
 	result := func(outcome wire.ProcessBindOutcome) wire.ProcessBindResult {
 		return wire.ProcessBindResult{Outcome: outcome}
 	}
-	if id == "" || pid <= 0 || pid > int64(^uint(0)>>1) || int(pid) == caller.PID {
+	if id == "" || pid <= 0 || pid > int64(^uint(0)>>1) {
 		return result(wire.ProcessBindOutcomeInvalid)
 	}
-	if !b.table.verifiedProcessSamples() && b.child == nil {
+	// A child binding credits measured bytes, which needs a measurement of
+	// the child; a holder binding its own process credits none.
+	if int(pid) != caller.PID && !b.table.verifiedProcessSamples() && b.child == nil {
 		return result(wire.ProcessBindOutcomeUnverifiable)
 	}
 	if caller.PID <= 0 || caller.Recycled || who.Account == "" ||
@@ -1552,6 +2249,9 @@ func (b *Book) bindProcess(who Subject, caller identity.Process, id string, pid 
 		runtime.GOOS == "linux" && (parent.BootID == "" || parent.StartTicks == 0) {
 		return result(wire.ProcessBindOutcomeUnverifiable)
 	}
+	if int(pid) == caller.PID {
+		return b.bindHolder(who, parent, id, recheck)
+	}
 	child, err := b.inspect(int(pid))
 	if err != nil || child.StartID == "" || child.Account != who.Account || child.ParentPID != caller.PID || child.PID != int(pid) {
 		return result(wire.ProcessBindOutcomeUnverifiable)
@@ -1567,7 +2267,9 @@ func (b *Book) bindProcess(who Subject, caller identity.Process, id string, pid 
 		return result(wire.ProcessBindOutcomeUnverifiable)
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
+	before := b.currentRevision()
+	changed := false
+	defer func() { b.unlockAfterSave(ctx, before, changed) }()
 	b.expire(b.now())
 	live, ok := b.leases[id]
 	if !ok || !live.subject().same(who) {
@@ -1585,13 +2287,55 @@ func (b *Book) bindProcess(who Subject, caller identity.Process, id string, pid 
 		}
 	}
 	live.ProcessPID, live.ProcessStart = int(pid), child.StartID
+	if err := b.watchLocked(live, b.now()); err != nil {
+		b.queueRecord(auditRecord{Event: "bound", Lease: id, Holder: live.Program,
+			Answer: oneLine("the bound process is not watched; the lease stays on its clock: " + err.Error())})
+	}
 	b.save()
+	changed = true
 	return result(wire.ProcessBindOutcomeBound)
 }
 
-// Release ends the caller's own lease now.
-func (b *Book) Release(who Subject, id string) wire.LeaseChange {
+// bindHolder binds the caller's own lease to the caller's own verified
+// process (BindProcess with its own PID): the lease lives as long as that
+// process, as an engine-bound lease lives with its engine (RES-L4). It
+// credits no usage, and one holder may bind every lease it holds.
+func (b *Book) bindHolder(who Subject, holder instrument.ProcessInfo, id string, recheck func() error) wire.ProcessBindResult {
+	if recheck() != nil {
+		return wire.ProcessBindResult{Outcome: wire.ProcessBindOutcomeUnverifiable}
+	}
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.expire(b.now())
+	live, ok := b.leases[id]
+	if !ok || !live.subject().same(who) || live.ProcessPID != 0 {
+		return wire.ProcessBindResult{Outcome: wire.ProcessBindOutcomeRefused}
+	}
+	if live.HolderPID != 0 {
+		if live.HolderPID == holder.PID && live.HolderStart == holder.StartID {
+			return wire.ProcessBindResult{Outcome: wire.ProcessBindOutcomeBound}
+		}
+		return wire.ProcessBindResult{Outcome: wire.ProcessBindOutcomeRefused}
+	}
+	live.HolderPID, live.HolderStart = holder.PID, holder.StartID
+	if err := b.watchLocked(live, b.now()); err != nil {
+		b.queueRecord(auditRecord{Event: "bound", Lease: id, Holder: live.Program,
+			Answer: oneLine("the holder's process is not watched; the lease stays on its clock: " + err.Error())})
+	}
+	b.save()
+	return wire.ProcessBindResult{Outcome: wire.ProcessBindOutcomeBound}
+}
+
+// Release ends the caller's own lease now. While a Host serves, its record
+// may still be waiting when Release returns.
+func (b *Book) Release(who Subject, id string) wire.LeaseChange {
+	return b.releaseFor(context.Background(), who, id)
+}
+
+// releaseFor waits for its save until ctx ends while a Host serves.
+func (b *Book) releaseFor(ctx context.Context, who Subject, id string) wire.LeaseChange {
+	b.mu.Lock()
+	before := b.currentRevision()
 	live, ok := b.leases[id]
 	if !ok || !live.subject().same(who) {
 		b.mu.Unlock()
@@ -1599,9 +2343,11 @@ func (b *Book) Release(who Subject, id string) wire.LeaseChange {
 	}
 	lease := live.lease()
 	delete(b.leases, id)
+	tried := b.queueRecord(auditRecord{Event: "released", Asker: live.Program, Lease: id, Resource: live.Resource, Amount: live.Amount, Answer: "released"})
+	waitRecord := b.waitsForLeaseRecords()
 	b.save()
-	b.mu.Unlock()
-	b.record(auditRecord{Event: "released", Asker: live.Program, Lease: id, Resource: live.Resource, Amount: live.Amount, Answer: "released"})
+	b.unlockAfterSave(ctx, before, true)
+	waitLeaseRecord(waitRecord, tried)
 	return wire.LeaseChange{Applied: true, Lease: &lease}
 }
 
@@ -1614,12 +2360,18 @@ const MaxLabel = 200
 // owning the lease and carries no authority. A changed label is one audit
 // record.
 func (b *Book) Label(who Subject, id, text string) wire.LeaseChange {
+	return b.label(context.Background(), who, id, text)
+}
+
+// label waits for its save until ctx ends while a Host serves.
+func (b *Book) label(ctx context.Context, who Subject, id, text string) wire.LeaseChange {
 	text = labelText(text)
 	b.mu.Lock()
+	before := b.currentRevision()
 	b.expire(b.now())
 	live, ok := b.leases[id]
 	if !ok || !live.subject().same(who) {
-		b.mu.Unlock()
+		b.unlockAfterChanges(before)
 		return wire.LeaseChange{}
 	}
 	changed := live.Label != text
@@ -1628,7 +2380,7 @@ func (b *Book) Label(who Subject, id, text string) wire.LeaseChange {
 		b.save()
 	}
 	lease := live.lease()
-	b.mu.Unlock()
+	b.unlockAfterSave(ctx, before, changed)
 	if changed {
 		b.record(auditRecord{Event: "label", Lease: id, Holder: live.Program, Label: text})
 	}
@@ -1658,14 +2410,15 @@ func labelText(text string) string {
 }
 
 // release ends a lease the service ended itself.
-func (b *Book) release(id, why string) {
+func (b *Book) release(ctx context.Context, id, why string) {
 	b.mu.Lock()
+	before := b.currentRevision()
 	live, ok := b.leases[id]
 	if ok {
 		delete(b.leases, id)
 		b.save()
 	}
-	b.mu.Unlock()
+	b.unlockAfterSave(ctx, before, ok)
 	if ok {
 		b.record(auditRecord{Event: "released", Asker: live.Program, Lease: id, Resource: live.Resource, Amount: live.Amount, Answer: why})
 	}
@@ -1682,8 +2435,12 @@ func (b *Book) Observe(ctx context.Context, who Subject, cursor string, waitMs i
 
 var errObserveBusy = errors.New("resource: observation waiters full")
 
+func validObserveWait(waitMs int64) bool {
+	return 0 <= waitMs && waitMs <= MaxObserveWait.Milliseconds()
+}
+
 func (b *Book) observeContext(ctx context.Context, who Subject, cursor string, waitMs int64, recheck func() error) (wire.YieldPage, error) {
-	if waitMs < 0 || time.Duration(waitMs)*time.Millisecond > MaxObserveWait {
+	if !validObserveWait(waitMs) {
 		return wire.YieldPage{}, &wire.ServiceError{Code: wire.ServiceErrorCodeInvalidRequest, Message: "wait_ms is 0..30000"}
 	}
 	from := uint64(0)
@@ -1722,13 +2479,14 @@ func (b *Book) page(who Subject, from uint64) wire.YieldPage {
 	page := wire.YieldPage{Requests: []wire.YieldRequest{}, Next: b.cursor(from)}
 	var keys []uint64
 	for seq, q := range b.waiting {
-		if seq > from && q.holder.same(who) {
+		if seq > from && !q.ended && (q.host == nil || !q.host.closingWake()) && q.holder.same(who) {
 			keys = append(keys, seq)
 		}
 	}
 	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
 	last := from
 	for _, seq := range keys {
+		b.waiting[seq].delivered = true
 		page.Requests = append(page.Requests, b.waiting[seq].request)
 		last = seq
 	}
@@ -1736,7 +2494,9 @@ func (b *Book) page(who Subject, from uint64) wire.YieldPage {
 	return page
 }
 
-// Answer records this caller's answer to one yield request.
+// Answer takes this caller's answer to one yield request. While a Host
+// serves, a refusal is queued before the ask can finish and Answer does not
+// wait for the record to be written.
 func (b *Book) Answer(who Subject, request string, answer wire.YieldAnswer, reason string) wire.AnswerResult {
 	b.mu.Lock()
 	var found *question
@@ -1746,36 +2506,59 @@ func (b *Book) Answer(who Subject, request string, answer wire.YieldAnswer, reas
 			break
 		}
 	}
-	if found == nil {
+	if found == nil || found.ended {
 		b.mu.Unlock()
 		return wire.AnswerResult{}
 	}
+	var tried <-chan struct{}
+	waitRecord := b.waitsForLeaseRecords()
 	select {
 	case <-found.done:
 		b.mu.Unlock()
 		return wire.AnswerResult{Recorded: true}
 	default:
+		if !found.host.admitsBorrowerOperation() {
+			b.mu.Unlock()
+			return wire.AnswerResult{}
+		}
 		found.answer, found.reason = answer, reason
+		if answer == wire.YieldAnswerRefused {
+			tried = b.queueRecord(auditRecord{Event: "refusal", Holder: who.Program, Lease: found.lease,
+				Resource: found.request.Resource, Asker: found.request.Reason, Answer: oneLine(reason)})
+		}
 		close(found.done)
 	}
-	b.mu.Unlock()
-	if answer == wire.YieldAnswerRefused {
-		b.record(auditRecord{Event: "refusal", Holder: who.Program, Lease: found.lease,
-			Resource: found.request.Resource, Asker: found.request.Reason, Answer: oneLine(reason)})
+	if found.notice {
+		delete(b.waiting, found.seq)
 	}
+	b.mu.Unlock()
+	waitLeaseRecord(waitRecord, tried)
 	return wire.AnswerResult{Recorded: true}
 }
 
-// Expire ends every lease past its renew_by. The host calls it on a clock so a
-// lease nobody renews stops standing between the next asker and the bytes.
+// signalChanged wakes followExpiry to arm its timer again.
+func (b *Book) signalChanged() {
+	select {
+	case b.renewed <- struct{}{}:
+	default:
+	}
+}
+
+// Expire ends every lease past its renew_by. The host calls it when the
+// earliest renew_by passes (followExpiry), so a lease nobody renews stops
+// standing between the next asker and the bytes.
 func (b *Book) Expire() {
 	b.mu.Lock()
+	before := b.currentRevision()
 	ended := b.expire(b.now())
-	b.mu.Unlock()
+	var tried <-chan struct{}
 	for _, live := range ended {
-		b.record(auditRecord{Event: "released", Asker: live.Program, Lease: live.ID,
+		tried = b.queueRecord(auditRecord{Event: "released", Asker: live.Program, Lease: live.ID,
 			Resource: live.Resource, Amount: live.Amount, Answer: "expired"})
 	}
+	waits := b.waitsForLeaseRecords()
+	b.unlockAfterChanges(before)
+	waitLeaseRecord(waits, tried)
 }
 
 // expire drops the ended leases. The caller holds the lock.
@@ -1801,7 +2584,7 @@ func (b *Book) expire(now time.Time) []*record {
 // uses without going through the table.
 func (b *Book) Leases() []wire.Lease {
 	b.mu.Lock()
-	defer b.mu.Unlock()
+	defer b.unlockAfterChanges(b.currentRevision())
 	b.expire(b.now())
 	out := make([]wire.Lease, 0, len(b.leases))
 	for _, live := range b.leases {
@@ -1811,25 +2594,71 @@ func (b *Book) Leases() []wire.Lease {
 	return out
 }
 
-// WithNoLease executes a short native effect under lease admission for the
-// exact resource. release and acquisition cannot cross this check and effect.
+// WithNoLease reserves the exact resource while it carries out the effect.
+// A live lease or another removal of that resource returns busy.
 func (b *Book) WithNoLease(resource string, effect func() error) (busy bool, err error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	now := b.now()
-	for _, live := range b.leases {
-		if live.Resource == resource && (live.held || live.RenewBy.After(now)) {
-			return true, nil
-		}
+	removed := b.reserveRemoval(resource)
+	if removed == nil {
+		return true, nil
 	}
+	defer func() {
+		b.mu.Lock()
+		delete(b.removals, resource)
+		close(removed)
+		b.mu.Unlock()
+	}()
 	return false, effect()
 }
 
-// save writes the book. The caller holds the lock. A write that fails is
-// reported through the audit and does not end the call: a lease the service is
-// keeping in memory is still a lease until it expires.
+func (b *Book) reserveRemoval(resource string) chan struct{} {
+	b.mu.Lock()
+	defer b.unlockAfterChanges(b.currentRevision())
+	if b.removals[resource] != nil {
+		return nil
+	}
+	now := b.now()
+	// Retire elapsed rows in this Book before a later call samples the clock.
+	b.expire(now)
+	for _, live := range b.leases {
+		if live.Resource == resource && (live.held || live.RenewBy.After(now)) {
+			return nil
+		}
+	}
+	removed := make(chan struct{})
+	if b.removals == nil {
+		b.removals = make(map[string]chan struct{})
+	}
+	b.removals[resource] = removed
+	return removed
+}
+
+func (b *Book) activeRemoval(resource string) <-chan struct{} {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.removals[resource]
+}
+
+func waitRemoval(ctx context.Context, removed <-chan struct{}) bool {
+	select {
+	case <-removed:
+		return ctx.Err() == nil
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// save seals a whole immutable copy for the writer. The caller holds the
+// Book lock. A failed attempt leaves the in-memory leases in force.
 func (b *Book) save() {
+	b.pruneGroupsLocked()
+	b.pruneWatchesLocked()
 	b.syncAwake()
+	b.signalChanged()
+	b.queueLeaseSnapshot()
+}
+
+// queueLeaseSnapshot captures the Book for the counted writer under mu.
+func (b *Book) queueLeaseSnapshot() {
 	if b.path == "" {
 		return
 	}
@@ -1845,23 +2674,7 @@ func (b *Book) save() {
 	if err != nil {
 		return
 	}
-	data = append(data, '\n')
-	temporary := b.path + ".writing"
-	if err := os.WriteFile(temporary, data, 0o600); err != nil {
-		return
-	}
-	if err := os.Rename(temporary, b.path); err != nil {
-		//unchecked: best-effort temp-file cleanup after a rename failure this function has no return value to report either way
-		os.Remove(temporary)
-	}
-}
-
-func (b *Book) record(r auditRecord) {
-	if b.audit == nil {
-		return
-	}
-	r.At = stamp(b.now())
-	b.audit.Write(r)
+	b.queueSave(append(data, '\n'))
 }
 
 // oneLine keeps a reason to one bounded line, so a record stays one record.

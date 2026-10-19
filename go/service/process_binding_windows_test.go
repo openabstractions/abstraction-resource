@@ -35,7 +35,7 @@ func TestPDHBindingRestsOnHandleMeasurement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := book.bindProcess(Subject{Program: `C:\oa\modelhost.exe`, Account: bindAccount},
+	got := book.bindProcess(t.Context(), Subject{Program: `C:\oa\modelhost.exe`, Account: bindAccount},
 		identity.Process{PID: 700, StartTime: time.Now()}, "lease-1", 701, func() error { return nil })
 	if got.Outcome != wire.ProcessBindOutcomeUnverifiable || inspected == 0 {
 		t.Fatalf("binding outcome %s after %d inspections", got.Outcome, inspected)

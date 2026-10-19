@@ -1,10 +1,10 @@
 package gpufault
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"github.com/openabstractions/abstraction-resource/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,12 +12,12 @@ import (
 	"testing"
 	"time"
 
-	identity "github.com/openabstractions/abstraction-identity"
 	res "github.com/openabstractions/abstraction-resource/go/client"
 	"github.com/openabstractions/abstraction-resource/go/holder"
+	"github.com/openabstractions/abstraction-resource/go/internal/personfolders"
 )
 
-func TestQuarantineRefreshDetectsRestoredTimeAndBindsInitialStamp(t *testing.T) {
+func TestQuarantineRefreshDetectsRestoredTimeAndRetainsReadBytes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "quarantine.json")
 	g, err := New(Options{State: path})
 	if err != nil {
@@ -25,27 +25,18 @@ func TestQuarantineRefreshDetectsRestoredTimeAndBindsInitialStamp(t *testing.T) 
 	}
 	fp := Fingerprint{Model: "fixture", Engine: "fixture", Shape: "1"}
 	g.Failed(fp)
-	entries, seen, err := loadStateStamped(path)
-	if err != nil || len(entries) != 1 {
-		t.Fatal(entries, err)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
 	}
 	opened, err := New(Options{State: path})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if opened.stateSeen != seen {
-		t.Fatal("initial parsed bytes lost their owning stamp")
+	if !bytes.Equal(opened.stateData, data) {
+		t.Fatal("initial load did not retain the bytes it parsed")
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	before, info, err := identity.FileStamp(f)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(path)
+	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,30 +44,15 @@ func TestQuarantineRefreshDetectsRestoredTimeAndBindsInitialStamp(t *testing.T) 
 	if changed == string(data) || len(changed) != len(data) {
 		t.Fatal("fixture did not change equal-length JSON")
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		if err := os.WriteFile(path, []byte(changed), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
-			t.Fatal(err)
-		}
-		after, current, err := identity.FileStamp(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if current.Size() != info.Size() || !current.ModTime().Equal(info.ModTime()) {
-			t.Fatal("fixture did not preserve size/time")
-		}
-		if after != before {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Skip("filesystem does not expose an advanced change stamp")
-		}
+	if err := os.WriteFile(path, []byte(changed), 0600); err != nil {
+		t.Fatal(err)
 	}
-	if _, _, err := readState(f, stamp{key: before}); err == nil {
-		t.Fatal("read accepted a file changed after initial stamp")
+	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	current, err := os.Stat(path)
+	if err != nil || current.Size() != info.Size() || !current.ModTime().Equal(info.ModTime()) {
+		t.Fatal("fixture did not preserve size/time", err)
 	}
 	got := opened.Quarantined()
 	if len(got) != 1 || got[0].Strikes != 2 {
@@ -90,7 +66,7 @@ func TestQuarantineRefreshDetectsRestoredTimeAndBindsInitialStamp(t *testing.T) 
 // The existing damage-report callback is a deterministic boundary between
 // the initial load and constructor completion. A new file written there was
 // never parsed by that initial load and must be read at the next check.
-func TestQuarantineInitializationDoesNotStampAnUnreadReplacement(t *testing.T) {
+func TestQuarantineInitializationReadsReplacementWrittenDuringDamageReport(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "quarantine.json")
 	g, err := New(Options{State: path})
 	if err != nil {
@@ -282,7 +258,7 @@ func (r *rig) setProbe(fn func() error) {
 func (r *rig) load(name string) (*engine, error) {
 	e := newEngine()
 	err := r.holder.Ensure(context.Background(), name, func() (holder.Component, error) {
-		return holder.Component{Amount: 1 << 30, Start: func() (holder.Owned, error) { return e, nil }}, nil
+		return holder.Component{Amount: 1 << 30, Start: func(context.Context) (holder.Owned, error) { return e, nil }}, nil
 	})
 	return e, err
 }
@@ -747,6 +723,44 @@ func TestADamagedQuarantineIsMovedAsideAndStartsEmpty(t *testing.T) {
 		if entries, err := ReadQuarantine(other); err != nil || len(entries) != 0 {
 			t.Fatalf("%s: after clear the quarantine reads %v %v", name, entries, err)
 		}
+	}
+}
+
+func TestClearQuarantineReturnsArchiveNameAndPostCommitError(t *testing.T) {
+	persist := archiveDamagedState
+	t.Cleanup(func() { archiveDamagedState = persist })
+	flushErr := errors.New("fixture: syncing the archive parent failed")
+	archiveDamagedState = func(path string, max int64, damaged func([]byte) bool, now time.Time) (string, error) {
+		moved, err := persist(path, max, damaged, now)
+		if err != nil || moved == "" {
+			return moved, err
+		}
+		return moved, flushErr
+	}
+	bad := []byte("{damaged")
+	seed := func(dir string) string {
+		t.Helper()
+		path := filepath.Join(dir, QuarantineFile)
+		if err := os.WriteFile(path, bad, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	path := seed(t.TempDir())
+	removed, moved, err := ClearQuarantine(path, "")
+	if removed != 0 || moved == "" || !errors.Is(err, flushErr) {
+		t.Fatalf("clear must return the outcome of the committed archive: %d %q %v", removed, moved, err)
+	}
+	if preserved, err := os.ReadFile(moved); err != nil || !bytes.Equal(preserved, bad) {
+		t.Fatalf("archive after sync error: %q, %v", preserved, err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("original name remained after the commit", err)
+	}
+	var reports []error
+	guard, err := New(Options{State: seed(t.TempDir()), OnError: func(err error) { reports = append(reports, err) }})
+	if err != nil || guard.Damaged() == "" || len(guard.Quarantined()) != 0 || len(reports) != 1 || !errors.Is(reports[0], flushErr) {
+		t.Fatalf("serving should keep the archive, report the error and start empty: %v, %v", err, reports)
 	}
 }
 

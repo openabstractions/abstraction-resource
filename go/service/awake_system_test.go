@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	identity "github.com/openabstractions/abstraction-identity"
@@ -118,4 +120,123 @@ func TestLegacyConnectionWakePreservesPlatformRefusal(t *testing.T) {
 	if id != "" || !errors.Is(err, refusal) || len(book.AwakeHolds()) != 0 {
 		t.Fatal(id, err, book.AwakeHolds())
 	}
+}
+
+type removalWakeHold struct {
+	id      string
+	release func()
+	err     error
+}
+
+func TestAwakeRemovalReservationWaitsBeforeBothConnectionHolds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		system := &platformWake{}
+		book := cardBook(t, card(120*gib), BookOptions{KeepSystemAwake: system.keep})
+		who := asker()
+		finish, removed := pauseRemoval(t, book, ResourceAwake)
+		defer finish()
+		checked, legacy := make(chan removalWakeHold, 1), make(chan removalWakeHold, 1)
+		go func() {
+			id, release, err := book.HoldAwakeChecked(who, "checked connection")
+			checked <- removalWakeHold{id, release, err}
+		}()
+		go func() {
+			id, release := book.HoldAwake(who, "record-only connection")
+			legacy <- removalWakeHold{id: id, release: release}
+		}()
+		synctest.Wait()
+		if rows := book.AwakeHolds(); len(rows) != 0 || len(checked)+len(legacy) != 0 {
+			t.Fatal("a hold completed or was recorded during removal", rows)
+		}
+		if taken, released := system.counts(); taken != 0 || released != 0 {
+			t.Fatal("a platform request started during removal", taken, released)
+		}
+		finish()
+		if err := <-removed; err != nil {
+			t.Fatal(err)
+		}
+		a, b := <-checked, <-legacy
+		if a.err != nil || a.id == "" || b.id == "" || a.id == b.id || len(book.AwakeHolds()) != 2 {
+			t.Fatal(a.id, a.err, b.id, book.AwakeHolds())
+		}
+		a.release()
+		b.release()
+		if taken, released := system.counts(); taken != 1 || released != 1 || len(book.AwakeHolds()) != 0 {
+			t.Fatal(taken, released, book.AwakeHolds())
+		}
+	})
+}
+
+func TestAwakeRemovalReservationDoesNotMoveCheckedHoldToSuccessor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		system := &platformWake{}
+		book := cardBook(t, card(120*gib), BookOptions{KeepSystemAwake: system.keep})
+		host := removalFixtureHost(t, book)
+		finish, removed := pauseRemoval(t, book, ResourceAwake)
+		defer finish()
+		result := make(chan removalWakeHold, 1)
+		go func() {
+			id, release, err := book.HoldAwakeChecked(asker(), "old connection")
+			result <- removalWakeHold{id, release, err}
+		}()
+		synctest.Wait()
+		if len(result) != 0 || len(book.AwakeHolds()) != 0 {
+			t.Fatal("old host admitted the hold during removal")
+		}
+		if err := host.Close(); err != nil {
+			t.Fatal(err)
+		}
+		book.finishWakeHost(host)
+		removalFixtureHost(t, book)
+		if got := <-result; got.id != "" || !errors.Is(got.err, errWakeHostStopped) {
+			t.Fatal(got.id, got.err)
+		}
+		finish()
+		if err := <-removed; err != nil {
+			t.Fatal(err)
+		}
+		if taken, released := system.counts(); taken != 0 || released != 0 || len(book.AwakeHolds()) != 0 {
+			t.Fatal(taken, released, book.AwakeHolds())
+		}
+	})
+}
+
+func TestAwakeRemovalReservationPreservesTransientWakeFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		system := &platformWake{}
+		refusal := errors.New("platform request unavailable")
+		var attempts atomic.Int32
+		book := cardBook(t, card(120*gib), BookOptions{KeepSystemAwake: func(reason string) (func(), error) {
+			if attempts.Add(1) == 1 {
+				return nil, refusal
+			}
+			return system.keep(reason)
+		}})
+		finish, removed := pauseRemoval(t, book, ResourceAwake)
+		defer finish()
+		result := make(chan removalWakeHold, 1)
+		go func() {
+			id, release, err := book.HoldAwakeChecked(asker(), "connection")
+			result <- removalWakeHold{id, release, err}
+		}()
+		synctest.Wait()
+		if attempts.Load() != 0 || len(result) != 0 {
+			t.Fatal("a checked hold reached the platform during removal")
+		}
+		finish()
+		if err := <-removed; err != nil {
+			t.Fatal(err)
+		}
+		if got := <-result; got.id != "" || !errors.Is(got.err, refusal) || len(book.AwakeHolds()) != 0 {
+			t.Fatal(got.id, got.err, book.AwakeHolds())
+		}
+		id, release, err := book.HoldAwakeChecked(asker(), "new connection")
+		if err != nil || id == "" || attempts.Load() != 2 {
+			t.Fatal(id, err, attempts.Load())
+		}
+		release()
+		if taken, released := system.counts(); taken != 1 || released != 1 || len(book.AwakeHolds()) != 0 {
+			t.Fatal(taken, released, book.AwakeHolds())
+		}
+	})
 }

@@ -1,41 +1,24 @@
 #pragma once
 #include <abstraction/resource/rec.h>
 #include <abstraction/ipc/frame.hpp>
-#include <abstraction/facade/bootstrap.hpp>
-#include <cstdlib>
 #include <optional>
 #include <string>
 #include <utility>
 
 namespace abstraction::resource::client {
 
-// ABSTRACTION_RESOURCE_ENDPOINT overrides discovery. Otherwise table and leases
-// are the same running service, on the one endpoint the Go client names
-// resource-table-v1 (go/client/client.go DefaultEndpoint); the frame's service
-// field, not the endpoint, selects Table or Leases.
-inline std::string default_endpoint() {
-    if (const char* value = std::getenv("ABSTRACTION_RESOURCE_ENDPOINT")) { if (*value) return value; }
-    return abstraction::facade::bootstrap::installed_endpoint("resource-table-v1");
-}
-
-// The compact client returns data and raises a structured service error for
-// typed refusals. Only ok carries data.
-template <typename T>
-T reply_data(std::string_view operation, ResourceCallOutcome outcome, std::optional<T> data) {
-    // The generated RPC client already validated the result postcondition.
-    if (outcome == ResourceCallOutcome::Ok) return std::move(data).value();
-    std::string code(wire_name(outcome));
-    if (outcome == ResourceCallOutcome::Unavailable) code = "policy_unavailable";
-    if (outcome == ResourceCallOutcome::Invalid) code = "invalid_request";
-    throw ServiceError(code, std::string(operation) + " outcome " + std::string(wire_name(outcome)));
-}
+// Table and leases are the same running service on one endpoint; the frame's
+// service field, not the endpoint, selects Table or Leases. Resolve a client
+// or deliberately supply its endpoint before constructing it. A call returns
+// the generated result, and the caller reads its outcome: only ok carries
+// data.
 
 // Read-only: who holds how much of a scarce resource on this machine, verified
 // by the instrument or claimed by the holder (CONTRACT.md RES-T1..RES-T5). It
 // measures nothing itself.
 class TableClient {
 public:
-    explicit TableClient(std::string endpoint = default_endpoint()) : transport_(std::move(endpoint), ipc::kDefaultCallBudgetMs, ipc::kDefaultMaxFrame) {}
+    explicit TableClient(std::string endpoint) : transport_(std::move(endpoint), ipc::kDefaultCallBudgetMs, ipc::kDefaultMaxFrame) {}
     // Explicit operation scope; copies retain the same absolute deadline.
     TableClient(std::string endpoint, ipc::Deadline deadline) : transport_(std::move(endpoint), deadline, ipc::kDefaultMaxFrame) {}
     TableClient with_server_expectation(std::optional<ipc::ServerExpectation> server) const {
@@ -46,22 +29,20 @@ public:
     }
 
     // The resources this machine's instrument and adapters can report.
-    ResourceList resources() const {
+    ResourcesResult resources() const {
         auto transport = transport_;
         ::abstraction::resource::TableClient<ipc::FrameTransport> raw(transport);
-        auto reply = raw.resources();
-        return reply_data("Resources", reply.outcome, std::move(reply.list));
+        return raw.resources();
     }
     // Who holds resource now. fresh reads the instrument again; otherwise the
     // last sample within its age bound (RES-T2). Gated by
     // abstraction.resource/table.read on resource account; a program always
     // sees its own rows, and capacity/held/observed/instrument describe the
     // machine to every caller (RES-T4).
-    ResourceState holders(const std::string& resource, bool fresh = false) const {
+    HoldersResult holders(const std::string& resource, bool fresh = false) const {
         auto transport = transport_;
         ::abstraction::resource::TableClient<ipc::FrameTransport> raw(transport);
-        auto reply = raw.holders(resource, fresh);
-        return reply_data("Holders", reply.outcome, std::move(reply.state));
+        return raw.holders(resource, fresh);
     }
 private:
     ipc::FrameTransport transport_;
@@ -72,7 +53,7 @@ private:
 // covers is foreign and never asked to yield. Version 1 kills nothing.
 class LeasesClient {
 public:
-    explicit LeasesClient(std::string endpoint = default_endpoint()) : transport_(std::move(endpoint), ipc::kDefaultCallBudgetMs, ipc::kDefaultMaxFrame) {}
+    explicit LeasesClient(std::string endpoint) : transport_(std::move(endpoint), ipc::kDefaultCallBudgetMs, ipc::kDefaultMaxFrame) {}
     LeasesClient(std::string endpoint, ipc::Deadline deadline) : transport_(std::move(endpoint), deadline, ipc::kDefaultMaxFrame) {}
     LeasesClient with_server_expectation(std::optional<ipc::ServerExpectation> server) const {
         auto copy = *this; copy.transport_ = transport_.with_server_expectation(std::move(server)); return copy;
@@ -90,43 +71,38 @@ public:
         return raw.acquire(resource, amount, wait_ms);
     }
     // Extends renew_by of the bound caller's own lease.
-    LeaseChange renew(const std::string& lease) const {
+    LeaseChangeResult renew(const std::string& lease) const {
         auto transport = transport_;
         ::abstraction::resource::LeasesClient<ipc::FrameTransport> raw(transport);
-        auto reply = raw.renew(lease);
-        return reply_data("Renew", reply.outcome, std::move(reply.change));
+        return raw.renew(lease);
     }
     // Ends the bound caller's own lease now.
-    LeaseChange release(const std::string& lease) const {
+    LeaseChangeResult release(const std::string& lease) const {
         auto transport = transport_;
         ::abstraction::resource::LeasesClient<ipc::FrameTransport> raw(transport);
-        auto reply = raw.release(lease);
-        return reply_data("Release", reply.outcome, std::move(reply.change));
+        return raw.release(lease);
     }
     // Names what the bound caller's own lease holds, as app: model, for a
     // person reading the machine's memory. At most 200 bytes on one line;
     // empty clears it.
-    LeaseChange label(const std::string& lease, const std::string& text) const {
+    LeaseChangeResult label(const std::string& lease, const std::string& text) const {
         auto transport = transport_;
         ::abstraction::resource::LeasesClient<ipc::FrameTransport> raw(transport);
-        auto reply = raw.label(lease, text);
-        return reply_data("Label", reply.outcome, std::move(reply.change));
+        return raw.label(lease, text);
     }
     // Yield requests addressed to the bound caller since cursor, waiting up to
     // wait_ms (0..30000) for one.
-    YieldPage observe(const std::string& cursor, std::int64_t wait_ms) const {
+    ObserveResult observe(const std::string& cursor, std::int64_t wait_ms) const {
         auto transport = transport_;
         ::abstraction::resource::LeasesClient<ipc::FrameTransport> raw(transport);
-        auto reply = raw.observe(cursor, wait_ms);
-        return reply_data("Observe", reply.outcome, std::move(reply.page));
+        return raw.observe(cursor, wait_ms);
     }
     // Records the bound caller's answer to one yield request. yielded is
     // confirmed against the instrument before the asker is told (RES-L3).
-    AnswerResult answer(const std::string& request, YieldAnswer answer_value, const std::string& reason) const {
+    AnswerCallResult answer(const std::string& request, YieldAnswer answer_value, const std::string& reason) const {
         auto transport = transport_;
         ::abstraction::resource::LeasesClient<ipc::FrameTransport> raw(transport);
-        auto reply = raw.answer(request, answer_value, reason);
-        return reply_data("Answer", reply.outcome, std::move(reply.answer));
+        return raw.answer(request, answer_value, reason);
     }
 private:
     ipc::FrameTransport transport_;

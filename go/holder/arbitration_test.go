@@ -100,8 +100,8 @@ func (e *engine) Stop() bool {
 	return true
 }
 
-func (m *machine) start(name, program string, amount int64) func() (Owned, error) {
-	return func() (Owned, error) {
+func (m *machine) start(name, program string, amount int64) func(context.Context) (Owned, error) {
+	return func(context.Context) (Owned, error) {
 		e := &engine{m: m, name: name}
 		e.alive.Store(true)
 		m.set(name, &instrument.Sample{PID: 1, Program: program, Account: arbitrationAccount, Amount: amount})
@@ -134,9 +134,9 @@ const g = int64(1) << 30
 // chatLoad is a chat engine at two context sizes: the full plan and a
 // smaller one, each leasing its own weights plus KV (RES-L9).
 func chatLoad(m *machine, started *atomic.Int64) func() (Component, error) {
-	at := func(amount int64) func() (Owned, error) {
+	at := func(amount int64) func(context.Context) (Owned, error) {
 		start := m.start("chat", chatProgram, amount)
-		return func() (Owned, error) { started.Store(amount); return start() }
+		return func(ctx context.Context) (Owned, error) { started.Store(amount); return start(ctx) }
 	}
 	return func() (Component, error) {
 		return Component{Amount: 60 * g, Start: at(60 * g), Smaller: []Component{{Amount: 40 * g, Start: at(40 * g)}}}, nil
@@ -205,7 +205,7 @@ func TestPictureMakesChatShrinkNeverFail(t *testing.T) {
 		if err != nil {
 			t.Fatalf("picture load failed: %v", err)
 		}
-	case <-time.After(15 * time.Second):
+	case <-time.After(eventWait(t)):
 		t.Fatal("picture load did not follow the chat turn's end")
 	}
 	if _, loaded := pictures.Snapshot("picture"); !loaded {
@@ -262,7 +262,7 @@ func TestALongTurnDelaysThePictureWithoutFailingIt(t *testing.T) {
 		if err != nil {
 			t.Fatalf("picture load failed: %v", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(eventWait(t)):
 		t.Fatal("picture load did not follow the turn")
 	}
 }

@@ -3,10 +3,12 @@ package service
 import (
 	"context"
 	"errors"
+	"time"
 
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	wire "github.com/openabstractions/abstraction-resource/go/abstraction/resource"
+	watch "github.com/openabstractions/abstraction-watch/go"
 )
 
 // leaseReceiver answers abstraction.resource/leases@1 for one call. Every
@@ -19,6 +21,9 @@ type leaseReceiver struct {
 	ctx      context.Context
 	owner    string
 	enforcer func(context.Context, *identity.Peer, string, string) bool
+	waiting  *leaseCall
+	// parked is an admitted parked Observe on a kept local session.
+	parked bool
 }
 
 func (r *leaseReceiver) recheck() error {
@@ -54,6 +59,26 @@ func SubjectFromPeer(peer *identity.Peer) (Subject, error) {
 	return Subject{Program: s.Program, Account: s.Account}, nil
 }
 
+// callerPeerKey carries the peer a lease call came from to the standing
+// policy.
+type callerPeerKey struct{}
+
+// WithCallerPeer is ctx carrying the proven peer of the lease call a
+// standing decision is made for.
+func WithCallerPeer(ctx context.Context, peer *identity.Peer) context.Context {
+	if peer == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, callerPeerKey{}, peer)
+}
+
+// CallerPeer is the peer WithCallerPeer put in ctx, or nil: a decision the
+// book makes on its own, as a rights change's recheck, has none.
+func CallerPeer(ctx context.Context) *identity.Peer {
+	peer, _ := ctx.Value(callerPeerKey{}).(*identity.Peer)
+	return peer
+}
+
 func (r *leaseReceiver) context() context.Context {
 	if r.ctx == nil {
 		return context.Background()
@@ -69,6 +94,9 @@ func (r *leaseReceiver) Acquire(resource string, amount, waitMs int64) (wire.Acq
 	if err != nil {
 		return wire.AcquireResult{}, err
 	}
+	if !r.waiting.take(recordCall, who) {
+		return wire.AcquireResult{Outcome: wire.AcquireOutcomeUnavailable, Asked: []wire.YieldRecord{}}, nil
+	}
 	ctx := r.context()
 	if r.call != nil {
 		// Acquire waits for holders to yield. Tie that work to the caller's
@@ -76,6 +104,28 @@ func (r *leaseReceiver) Acquire(resource string, amount, waitMs int64) (wire.Acq
 		ctx = r.call.WaitContext()
 	}
 	return r.book.Acquire(ctx, who, peer, resource, amount, waitMs), nil
+}
+
+func (r *leaseReceiver) AcquireRequest(request, resource string, amount, waitMs int64) (wire.AcquireResult, error) {
+	if err := r.recheck(); err != nil {
+		return wire.AcquireResult{}, err
+	}
+	who, peer, err := r.caller()
+	if err != nil {
+		return wire.AcquireResult{}, err
+	}
+	return r.book.acquireRequest(r.call.WaitContext(), who, peer, request, resource, amount, waitMs), nil
+}
+
+func (r *leaseReceiver) ObservePending(request string, revision, waitMs int64) (wire.PendingAcquire, error) {
+	if err := r.recheck(); err != nil {
+		return wire.PendingAcquire{Outcome: wire.PendingOutcomeForbidden}, nil
+	}
+	who, _, err := r.caller()
+	if err != nil {
+		return wire.PendingAcquire{Outcome: wire.PendingOutcomeForbidden}, nil
+	}
+	return r.book.observePending(r.call.WaitContext(), who, request, revision, waitMs, r.recheck), nil
 }
 
 // AcquireFree is the no-yield acquire (RES-L6). It asks nobody, so it
@@ -88,6 +138,9 @@ func (r *leaseReceiver) AcquireFree(resource string, amount int64) (wire.Acquire
 	if err != nil {
 		return wire.AcquireFreeResult{}, err
 	}
+	if !r.waiting.take(recordCall, who) {
+		return wire.AcquireFreeResult{Outcome: wire.AcquireFreeOutcomeUnavailable, Asked: []wire.YieldRecord{}}, nil
+	}
 	return r.book.AcquireFree(r.context(), who, peer, resource, amount), nil
 }
 
@@ -99,7 +152,9 @@ func (r *leaseReceiver) Renew(lease string) (wire.LeaseChangeResult, error) {
 	if err != nil {
 		return wire.LeaseChangeResult{}, err
 	}
-	change := r.book.Renew(r.maintenanceSubject(who, peer, lease), lease)
+	// The renewal's standing decision is about this caller, whose peer the
+	// receiver proved, as the acquire's was (RES-L4).
+	change := r.book.renew(WithCallerPeer(r.call.WaitContext(), peer), r.maintenanceSubject(who, peer, lease), lease)
 	return wire.LeaseChangeResult{Outcome: wire.ResourceCallOutcomeOk, Change: &change}, nil
 }
 
@@ -111,7 +166,7 @@ func (r *leaseReceiver) Release(lease string) (wire.LeaseChangeResult, error) {
 	if err != nil {
 		return wire.LeaseChangeResult{}, err
 	}
-	change := r.book.Release(r.maintenanceSubject(who, peer, lease), lease)
+	change := r.book.releaseFor(r.context(), r.maintenanceSubject(who, peer, lease), lease)
 	return wire.LeaseChangeResult{Outcome: wire.ResourceCallOutcomeOk, Change: &change}, nil
 }
 
@@ -123,11 +178,14 @@ func (r *leaseReceiver) BindProcess(lease string, pid int64) (wire.ProcessBindRe
 	if err != nil {
 		return wire.ProcessBindResult{}, err
 	}
+	if !r.waiting.take(readingCall, who) {
+		return wire.ProcessBindResult{Outcome: wire.ProcessBindOutcomeUnavailable}, nil
+	}
 	process, err := peer.Process.AtLeast(Bound.Process)
 	if err != nil {
 		return wire.ProcessBindResult{Outcome: wire.ProcessBindOutcomeUnverifiable}, nil
 	}
-	return r.book.bindProcess(who, process, lease, pid, r.recheck), nil
+	return r.book.bindProcess(r.context(), who, process, lease, pid, r.recheck), nil
 }
 
 func (r *leaseReceiver) Observe(cursor string, waitMs int64) (wire.ObserveResult, error) {
@@ -138,12 +196,24 @@ func (r *leaseReceiver) Observe(cursor string, waitMs int64) (wire.ObserveResult
 	if err != nil {
 		return wire.ObserveResult{}, err
 	}
+	if !validObserveWait(waitMs) {
+		return wire.ObserveResult{Outcome: wire.ResourceCallOutcomeInvalid}, nil
+	}
+	appBusy := waitMs > 0 && !r.waiting.take(observeCall, who)
+	if appBusy {
+		waitMs = 0
+	}
 	// An observation waits on the caller's connection, not on the call's own
 	// deadline: a holder that watches for thirty seconds is the contract's
 	// wait, and the frame deadline is shorter than that.
 	ctx := r.context()
 	if r.call != nil {
 		ctx = r.call.WaitContext()
+	}
+	if r.parked {
+		// The parked wait ends on an event or when the caller's session
+		// closes; the retained call owns any physical deadline.
+		ctx = watch.WithParkedWait(ctx, time.Time{})
 	}
 	page, err := r.book.observeContext(ctx, who, cursor, waitMs, r.recheck)
 	if err != nil {
@@ -154,6 +224,10 @@ func (r *leaseReceiver) Observe(cursor string, waitMs int64) (wire.ObserveResult
 			return wire.ObserveResult{Outcome: wire.ResourceCallOutcomeInvalid}, nil
 		}
 		return wire.ObserveResult{}, err
+	}
+	if appBusy && len(page.Requests) == 0 {
+		r.waiting.reportObserveBusy()
+		return wire.ObserveResult{Outcome: wire.ResourceCallOutcomeUnavailable}, nil
 	}
 	return wire.ObserveResult{Outcome: wire.ResourceCallOutcomeOk, Page: &page}, nil
 }
@@ -183,6 +257,10 @@ func (r *leaseReceiver) Label(lease, text string) (wire.LeaseChangeResult, error
 	if err != nil {
 		return wire.LeaseChangeResult{}, err
 	}
-	change := r.book.Label(r.maintenanceSubject(who, peer, lease), lease, text)
+	who = r.maintenanceSubject(who, peer, lease)
+	if !r.waiting.take(recordCall, who) {
+		return wire.LeaseChangeResult{Outcome: wire.ResourceCallOutcomeUnavailable}, nil
+	}
+	change := r.book.label(r.context(), who, lease, text)
 	return wire.LeaseChangeResult{Outcome: wire.ResourceCallOutcomeOk, Change: &change}, nil
 }

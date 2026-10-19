@@ -135,7 +135,7 @@ func TestUnusedReleaseRetriesAreSerialized(t *testing.T) {
 	go func() { h.retryUnused(); done <- struct{}{} }()
 	select {
 	case <-entered:
-	case <-time.After(time.Second):
+	case <-time.After(eventWait(t)):
 		t.Fatal("retry did not begin")
 	}
 	go func() { h.retryUnused(); done <- struct{}{} }()
@@ -194,7 +194,7 @@ func (o *testOwned) Stop() bool {
 }
 func prepare(owned *testOwned) func() (Component, error) {
 	return func() (Component, error) {
-		return Component{Amount: 4096, Start: func() (Owned, error) { return owned, nil }}, nil
+		return Component{Amount: 4096, Start: func(context.Context) (Owned, error) { return owned, nil }}, nil
 	}
 }
 func newTestHolder(t *testing.T, leases *testLeases) *Holder {
@@ -221,7 +221,7 @@ func TestAdmissionWaitsForConfirmedYieldAndReloads(t *testing.T) {
 	}()
 	select {
 	case <-first.entered:
-	case <-time.After(time.Second):
+	case <-time.After(eventWait(t)):
 		t.Fatal("yield did not reach stop")
 	}
 	second := &testOwned{alive: true, stop: true}
@@ -247,7 +247,7 @@ func TestAdmissionWaitsForConfirmedYieldAndReloads(t *testing.T) {
 		if answer != res.YieldAnswerYielded {
 			t.Fatalf("yield %s", answer)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(eventWait(t)):
 		t.Fatal("yield stayed blocked")
 	}
 	select {
@@ -255,7 +255,7 @@ func TestAdmissionWaitsForConfirmedYieldAndReloads(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(eventWait(t)):
 		t.Fatal("new admission stayed blocked")
 	}
 	if acquired, released := leases.counts(); acquired != 2 || released != 1 {
@@ -303,7 +303,7 @@ func TestCancelledAcquireReleasesGrantWithoutStarting(t *testing.T) {
 	h := newTestHolder(t, leases)
 	started := false
 	err := h.Ensure(ctx, "checkpoint", func() (Component, error) {
-		return Component{Amount: 4096, Start: func() (Owned, error) { started = true; return &testOwned{alive: true}, nil }}, nil
+		return Component{Amount: 4096, Start: func(context.Context) (Owned, error) { started = true; return &testOwned{alive: true}, nil }}, nil
 	})
 	var failure *Failure
 	if !errors.As(err, &failure) || failure.Stage != StageCancel {
@@ -383,7 +383,7 @@ func TestYieldWaitsForTheRunningRequest(t *testing.T) {
 		if answer != res.YieldAnswerYielded || owned.Alive() {
 			t.Fatalf("after the request: %s, alive %t", answer, owned.Alive())
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(eventWait(t)):
 		t.Fatal("the yield did not follow the request's end")
 	}
 }

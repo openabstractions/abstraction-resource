@@ -4,6 +4,9 @@ package wake
 import (
 	"context"
 	"fmt"
+	"github.com/openabstractions/abstraction-facade/go-core/bootstrap"
+	"github.com/openabstractions/abstraction-identity/listen"
+	"os"
 	"sync"
 	"time"
 
@@ -18,8 +21,27 @@ type Leases interface {
 	ReleaseContext(context.Context, string) (res.LeaseChange, error)
 }
 
+// runtimeLeases binds the lease service at the endpoint the runtime that
+// started this process names (ABSTRACTION_RESOURCE_ENDPOINT, facade FAC-R8),
+// else the installed runtime's. An installation that names none is the error.
+func runtimeLeases() (*res.Client, error) {
+	endpoint := os.Getenv("ABSTRACTION_RESOURCE_ENDPOINT")
+	if endpoint == "" {
+		var err error
+		if endpoint, err = bootstrap.InstalledEndpoint("resource-table-v1"); err != nil {
+			return nil, fmt.Errorf("wake: the resource service's endpoint: %w", err)
+		}
+	}
+	return res.NewWithTransport(listen.FrameClient{Endpoint: endpoint}), nil
+}
+
+// labeler is a lease client that labels a lease for the person.
+type labeler interface {
+	LabelContext(context.Context, string, string) (res.LeaseChange, error)
+}
+
 // Holder adapts resource leases to a job's lifetime. The service authenticates
-// this process; who and why remain local until the reason-bearing wire arrives.
+// this process; who and why label the lease the person sees.
 type Holder struct {
 	Client Leases
 	// Subject is supplied by a designated enforcer from its authenticated receipt.
@@ -27,12 +49,24 @@ type Holder struct {
 	Subject *rights.Subject
 }
 
+// Hold keeps the machine awake for who's why until the lease is released.
+// The lease client's default call budget bounds the acquire (abstraction-ipc
+// IPC-D1); HoldContext takes the caller's context instead.
 func (h Holder) Hold(who, why string) (*lease, error) {
+	return h.HoldContext(context.Background(), who, why)
+}
+
+// HoldContext is Hold within ctx, the caller's context, which bounds the
+// acquire and the label. The lease lives until Release.
+func (h Holder) HoldContext(ctx context.Context, who, why string) (*lease, error) {
 	c := h.Client
 	if c == nil {
-		c = res.Discover()
+		client, err := runtimeLeases()
+		if err != nil {
+			return nil, err
+		}
+		c = client
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), res.AcquireBudget)
 	var result res.AcquireResult
 	var err error
 	if h.Subject == nil {
@@ -44,17 +78,32 @@ func (h Holder) Hold(who, why string) (*lease, error) {
 	} else {
 		err = fmt.Errorf("resource client cannot acquire for the authenticated owner")
 	}
-	cancel()
 	if err != nil {
 		return nil, err
 	}
 	if result.Outcome != res.AcquireOutcomeAcquired || result.Lease == nil || result.Lease.ID == "" {
 		return nil, fmt.Errorf("wake for %s: %s", why, result.Outcome)
 	}
-	ctx, cancel = context.WithCancel(context.Background())
+	if l, ok := c.(labeler); ok && (who != "" || why != "") {
+		// The label is display data: a lease it could not label stays held.
+		//unchecked: a refused or failed label leaves the lease held and unnamed; the person still sees the holding program
+		_, _ = l.LabelContext(ctx, result.Lease.ID, label(who, why))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
 	l := &lease{client: c, id: result.Lease.ID, cancel: cancel, done: make(chan struct{})}
 	go l.follow(ctx, result.Lease.RenewBy)
 	return l, nil
+}
+
+// label is the lease's text for the person: who, and why after it.
+func label(who, why string) string {
+	switch {
+	case who == "":
+		return why
+	case why == "":
+		return who
+	}
+	return who + ": " + why
 }
 
 type lease struct {
@@ -76,7 +125,7 @@ func (l *lease) Release() error {
 func (l *lease) follow(ctx context.Context, renewBy string) {
 	defer close(l.done)
 	defer func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), res.AcquireBudget)
+		cleanup, cancel := context.WithTimeout(context.Background(), listen.DefaultFrameTimeout)
 		defer cancel()
 		_, l.err = l.client.ReleaseContext(cleanup, l.id)
 	}()

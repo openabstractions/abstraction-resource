@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -153,6 +154,115 @@ func TestFreshReadsAgainAndTheAgeBoundDoesNot(t *testing.T) {
 	}
 	if in.reads != 3 {
 		t.Fatalf("a sample past the age bound was served anyway: %d reads", in.reads)
+	}
+}
+
+func TestTableCreditCaptureAndBoundedRemeasurement(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		fresh      bool
+		current    []bool
+		failRetry  bool
+		noPool     bool
+		wantReads  int
+		wantCredit string
+	}{
+		{"current_first", true, []bool{true}, false, false, 1, "lease-first"},
+		{"cached_first_then_current", false, []bool{false, true}, false, false, 1, "lease-second"},
+		{"twice_displaced", true, []bool{false, false}, false, false, 2, ""},
+		{"twice_displaced_without_pool", true, []bool{false, false}, false, true, 2, ""},
+		{"retry_read_error", true, []bool{false, true}, true, false, 2, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			now := time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC)
+			in := &fake{name: instrument.NameWindowsGPUCounters, at: now, cap: 70,
+				samples: []instrument.Sample{{Program: "first", Amount: 10}}}
+			if tt.noPool {
+				in.cap = 0
+			}
+			readingFailed := errors.New("instrument read failed")
+			claims := 0
+			table := NewTable(in, func() []Claim {
+				claims++
+				return []Claim{
+					{Resource: instrument.Memory, Program: "another-pool"},
+					{Resource: instrument.Card0, Program: "holder", Lease: "lease-claimed", Amount: 3},
+				}
+			}, DefaultAge)
+			table.now = func() time.Time { return now }
+			if !tt.fresh {
+				if _, err := table.read(instrument.Card0, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := in.reads
+			captures, credits, surveys := 0, 0, 0
+			table.SetRefresh(func() {
+				surveys++
+				if captures != 1 || in.reads != before {
+					t.Fatal("refresh ran outside the first captured attempt")
+				}
+			})
+			table.prepareCredit = func(resource string) tableCredit {
+				attempt := captures
+				captures++
+				wantBefore := before
+				if attempt > 0 && tt.fresh {
+					wantBefore++
+				}
+				if resource != instrument.Card0 || in.reads != wantBefore || captures > len(tt.current) {
+					t.Fatalf("unexpected capture %d for %q after %d reads", captures, resource, in.reads)
+				}
+				program, lease := "first", "lease-first"
+				if attempt > 0 {
+					program, lease = "second", "lease-second"
+					in.at, in.cap = now.Add(time.Second), 90
+					if tt.noPool {
+						in.cap = 0
+					}
+					in.samples = []instrument.Sample{{Program: program, Amount: 20}}
+					if tt.failRetry {
+						in.err = readingFailed
+					}
+				}
+				return func(samples []instrument.Sample) ([]string, bool) {
+					credits++
+					if len(samples) != 1 || samples[0].Program != program || claims != 0 {
+						t.Fatalf("wrong samples or ordering for captured attempt %d: %+v", attempt, samples)
+					}
+					return []string{lease}, tt.current[attempt]
+				}
+			}
+			state, err := table.Holders(instrument.Card0, tt.fresh)
+			wantSurveys := 0
+			if tt.fresh {
+				wantSurveys = 1
+			}
+			if captures != len(tt.current) || in.reads-before != tt.wantReads || surveys != wantSurveys {
+				t.Fatalf("captures=%d reads=%d refreshes=%d", captures, in.reads-before, surveys)
+			}
+			if tt.failRetry {
+				if !errors.Is(err, readingFailed) || credits != 1 || claims != 0 {
+					t.Fatal("a failed retry did not retain the instrument error", err, credits, claims)
+				}
+				return
+			}
+			if err != nil || credits != captures || claims != 1 || len(state.Holders) != 2 {
+				t.Fatal(state, err, credits, claims)
+			}
+			program, amount := "first", int64(10)
+			if captures == 2 {
+				program, amount = "second", 20
+			}
+			if state.Observed != stamp(in.at) || state.Capacity != in.cap || state.Held != amount ||
+				state.Holders[0].Program != program || state.Holders[0].Amount != amount ||
+				state.Holders[0].Evidence != wire.EvidenceVerified || state.Holders[0].Lease != tt.wantCredit {
+				t.Fatal("selected measurement or credits changed", state)
+			}
+			if claim := state.Holders[1]; claim.Evidence != wire.EvidenceClaimed || claim.Lease != "lease-claimed" || claim.Amount != 3 {
+				t.Fatal("the measured-row retry changed an independent claim", claim)
+			}
+		})
 	}
 }
 

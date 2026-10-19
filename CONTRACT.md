@@ -22,10 +22,7 @@ the table and taking a lease.
 
 The conventions every OA contract carries are stated once in [CONVENTIONS.md](https://github.com/openabstractions/abstractions/blob/main/idl/CONVENTIONS.md); a rule here that applies one cites its `CONV-` id.
 
-The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD",
-"SHOULD NOT", "RECOMMENDED", "MAY" and "OPTIONAL" in this page are to be
-interpreted as described in RFC 2119 and RFC 8174, when, and only when, they
-appear in all capitals, as shown here.
+Key words follow idl/CONVENTIONS.md.
 
 A rule id such as `RES-T1` is declared once, in bold brackets before its
 title, at the head of the rule it names; tests and refusals cite it the same
@@ -86,7 +83,7 @@ usage MUST come from the counter rows of that adapter's LUID alone, summed
 per process, so usage and capacity describe one adapter. When DXGI names no
 adapter, the instrument reads every adapter's rows and no capacity. On the owner's Radeon 8060S (128 GiB
 installed, 123.6 GiB visible to Windows) that is 3.83 GiB dedicated plus
-98.92 GiB shared, 102.7 GiB; the table had read the card as unknown. On Linux the instrument MUST read `/proc/<pid>/fdinfo`: each
+98.92 GiB shared, 102.7 GiB. On Linux the instrument MUST read `/proc/<pid>/fdinfo`: each
 process's `drm-resident-<region>` MUST be summed after its fds are
 deduplicated by `drm-client-id`, one row per `drm-pdev`, numbered `card:<n>`
 in `drm-pdev` order; a second region carried in `detail` is a second figure
@@ -132,7 +129,9 @@ inside the connection deadline RES-L2 states (commit `15f1dc98`).
 **[RES-T4] Own rows always readable.** `table.read` on resource `account`
 MUST gate reading other programs' rows; a program MUST always see its own. A
 caller the decision refuses MUST receive the rows of its own program, never
-a refusal, because an application may always see what it holds.
+a refusal, because an application may always see what it holds. A verified
+row the book credits to one of the caller's own leases, such as its bound
+child's (RES-T1), is the caller's own row.
 
 `capacity`, `held`, `observed` and `instrument` describe the machine and
 name no program, so every caller MUST read them unchanged.
@@ -162,6 +161,11 @@ The facade test that resolves a second runtime's table is under
 the resource for the bound caller before reading the table. A program with
 no rule MUST read `not_permitted`; a decision point that cannot answer MUST
 read `unavailable`, never a permit.
+
+If a lease check begins after the decision starts, the acquire MUST decide
+again for that same bound caller before using the result. A delegated acquire
+repeats the decision for its original owner. After waiting on a removal, the
+acquire MUST decide and measure again. Each repeated decision asks nobody.
 
 The additive `AcquireFor(subject, resource, amount, wait_ms)` uses the same
 admission rule for an authenticated job owner asserted by an explicitly
@@ -196,6 +200,13 @@ a yield request whose freed bytes a concurrent grant already spent MUST ask
 again while its deadline allows, and MUST read `holders_refused` once
 nothing more can be freed.
 
+The service MUST measure outside the Book lock, then verify the decision's
+check number, the measurement's lease and group bindings, and the absence of
+a removal reservation while counting current leases and granting under one
+lock. A displaced decision or measurement MUST be refreshed before the
+acquire uses it, including before sending a yield request. The acquire keeps
+its waiting position, deadline and yield answers.
+
 The amount granted is an admission reservation, not a physical memory quota.
 The service cannot stop a holder from using more; fresh instrument measurements
 charge actual use above the reservation to the pool.
@@ -212,7 +223,15 @@ A lease holder may bind one directly spawned process to its own lease through
 `BindProcess`. The service accepts the association only with a rechecked
 caller, a matching parent creation identity and account, and a child whose
 parent and account match. One child process identity can bind to only one live
-lease. The instrument must carry that child's creation identity with its
+lease. A holder may also bind its own lease to its own process by naming its own
+PID. That lease lives as long as the holder's process (RES-L4) and credits no
+measured bytes, and one holder process may bind every lease it holds. A yield
+request to such a lease recorded `unanswered` after the asker's `YieldWait`
+ends the lease, as a missed renewal ends a lease on its clock, when the
+request stood at least one lease lifetime and the holder's `Observe` never
+returned it. A holder that read the request, answers `refused`, or answers
+later keeps it. A service
+that predates this answers `invalid`, and the holder keeps renewing. The instrument must carry that child's creation identity with its
 sample, and the service must recheck that identity before crediting the
 measured bytes to the lease holder's group. A missing, stale, unsupported or
 unverifiable identity keeps the full lease reservation in addition to the
@@ -236,8 +255,7 @@ its PID, the book leaves `y` charged, adds `max(0, x - y)` to what is held,
 credits `x` once to the lease's subject, and gives the PDH row no ordinary
 program credit. The global charge is then at least the larger figure, and
 the engine's occupancy counts once instead of as its PDH row and its full
-reservation. Before this, a loaded chat model took twice its size from the
-owner's card and no picture model fit beside it. A PDH row alone still
+reservation. A PDH row alone still
 proves no process generation and credits nothing by its PID.
 
 The engine of a Windows binding is the bound child and each of its direct
@@ -253,8 +271,7 @@ credits the lease's subject, and the engine is charged as its lease or its
 rows, whichever is larger, never both. A PID whose process is gone or
 changed keeps the full reservation beside its row. The OA PyTorch engine
 binds its venv launcher, and the interpreter the launcher starts holds the
-model; before this, that interpreter's memory was charged as foreign use
-beside the engine's full lease.
+model.
 
 A generation-bearing Linux sample below a bound process may credit that
 ancestor's lease group when every observed parent edge has the same account
@@ -336,6 +353,11 @@ taking the full settle, both receive an answer inside that deadline.
 
 **[RES-L3] Yield.** A lease holder yields through `Answer`. Its `yielded`
 MUST be confirmed against the instrument before the asker is told.
+While a Host serves, a refusing answer is taken without waiting for its
+record to be written. Its refusal record goes before the ask record (RES-L10).
+When an app's observation waits are full, its next positive wait reads
+once. A ready request is returned as usual, and an empty read returns
+`unavailable` without a page or new cursor.
 
 Each `YieldRequest` MUST name the lease being asked back. A lease holder's
 `yielded` answer MUST concern that lease; freeing a different lease of the
@@ -350,14 +372,22 @@ counts its requests in flight (`Options.InFlight`) holds back each new
 admission while the yield waits (`Holder.Pass`), so the component yields at
 its next request boundary, and the held-back request then loads it again
 at the size that fits (RES-L9). A holder busy with a request MUST answer
-`refused` with exactly the reason `component has an active request`, and an
-asker MUST treat that reason as "ask again later". The provider kit's holder
+`refused` with exactly the reason word `busy:request`, and `asked` records
+it as `refused: busy:request`. The service records the reason
+`component has an active request`, which holders built before 2026-11-26
+answer, as that same word. An asker MUST treat `busy:request` as "ask
+again": the holder yields at the request's end. The provider kit's holder
 gives that answer to a request still running after its bound (`YieldWait`,
 half the holder's acquire wait by default). The provider kit's acquire asks
-again, up to ten more times while its caller waits, when every refusal it
-received is that one, so a long turn delays a load that needs its bytes and
-does not fail it. Each request is answered on its own, so a wait on one
-component delays no other.
+again at once when every refusal it received is `busy:request`, for as long
+as its caller's context lasts, and each ask waits no longer than that
+context. Each ask waits at the busy holder up to its `YieldWait` for the
+request's end. A long turn delays a load that needs its bytes and does not
+fail it. Each request is answered on its own, and a wait on one component
+delays no other. `leases@1`'s `AcquireResult` is closed and carries no
+reason or `retry_after_ms` field. The typed busy outcome, its
+`retry_after_ms` and the queued grant come with `leases@2` (ruling 49.6,
+ticket W1-05a).
 
 An integrated app, one that runs OA's integration, joins as a lease holder.
 The rule `abstraction.resource/yield` on the holder's program is the
@@ -395,9 +425,55 @@ object read `yielded` with 20,799,488 bytes once and `unanswered` once.
 bytes, if still resident, MUST then be reported as a holder without a
 lease.
 
+A restored lease keeps its ID, capacity reservation and group membership.
+Its remaining time is the smaller of the saved time left and one Book
+lifetime, measured from OpenBook on the process's monotonic clock. The
+serving Host queues one snapshot when restoration shortens any deadline.
+The first check proceeds while the writer attempts the save. A restored
+lease contributes to a platform wake request after fresh permission in
+the current serving Host (RES-L7, RES-A1). Permission preserves its
+deadline. A permitted `Renew` starts a normal lifetime.
+
+Changes apply in memory immediately. A single writer attempts the newest
+complete waiting copy of the lease file. While a Host serves, an ordinary
+change waits outside the Book lock, until its call's deadline, for its copy
+or a newer copy to be attempted. Lease checks, revokes and expiry do not wait. A Book
+with no Host and callers that change it during the final join wait for their
+own changes to be attempted. A normal stop joins the writer before giving
+up the Book.
+
+While a Host serves, `Release` and a refused `Renew` finish without
+waiting for their ending records. The reply reports the decision or
+lease change in memory. The Host joins its records before giving up the Book.
+
+An unrecorded change can be lost when a save fails or the process crashes.
+An unrecorded grant can require acquiring again. An expired or released
+lease still in the file can return when its saved `renew_by` is after the
+restart's wall clock, for at most one Book lifetime per restart. If saves
+keep failing or the clock moves back again, a further restart can restore
+another bounded lifetime. A restored lease contributes to wake only
+after fresh permission.
+
+A lease bound to a process (`BindProcess`) lives exactly as long as that
+process. The service takes the process's exit from `watch.Exits` (WATCH-E1)
+on the occurrence `BindProcess` verified and holds, and ends the lease at the
+exit. A source that ends without an exit puts the lease back on its clock.
+Its `renew_by` is written once at the bind, 100 years out, and a renewal
+leaves it and the book file unchanged; no timer runs for it. A restored bound
+lease is watched again at open, and ends there when its process has exited.
+Where `watch.Exits` declares None, the bound lease stays on its clock.
+The provider kit's holder renews no lease whose `renew_by` is 24 hours or
+more away (`holder.LastingAfter`). It renews such a lease once after the
+bind, to read that `renew_by`, and once per request on the request path, so
+a lease the service ended meanwhile reads ended before the request uses its
+component. A component that signals its own exit (`holder.Exiter`) is
+unloaded, and its lease released, on that exit; the holder reads no
+liveness on a clock for it.
+
 A lock a holder keeps for the length of a load MUST NOT be needed by a
-periodic duty: the provider kit's `holder` renews every lease from its grant
-on, while any of its components acquires, starts, loads or stops. Renewal
+periodic duty: the provider kit's `holder` renews every lease on the clock
+from its grant on, while any of its components acquires, starts, loads or
+stops. Renewal
 MUST NOT wait on anything a load can hold. The one lock it shares with a
 load is a lease's own, and that lock spans one `Renew` or one `Release` call.
 
@@ -440,10 +516,10 @@ holds it, the book's live leases read in that step included; otherwise
 `held` in its own `AcquireFreeOutcome`, carried by `AcquireFreeResult`.
 `AcquireOutcome` and `AcquireResult` retain their published closed shapes.
 It MUST NOT send a yield request, and its
-`asked` is always empty. No read of the table can go stale between the
-decision and the grant, so a concurrent `Acquire` either takes the bytes
-first and this reads `held`, or this grants first and that one finds them
-spent.
+`asked` is always empty. The same step validates the check number and the
+measurement. A concurrent `Acquire` can take the bytes first, and this one
+reads `held`. If this one grants first, the other finds the bytes spent.
+An active removal of the requested resource also reads `held`.
 
 While any `Acquire` of a resource in the same pool is in its ask loop, `AcquireFree`
 MUST read `held`, even when the request fits what is free. The bytes a
@@ -468,7 +544,10 @@ reports the component active. The yield then does not cancel it and is
 decided as for any holder, refused while the component is active.
 
 **[RES-L7] A lease lives only while its rule does.** RES-L1 decides
-`abstraction.resource/hold` once, at `Acquire`. The service MUST decide it
+`abstraction.resource/hold` at `Acquire`. Each check advances the Book's
+private check number with the lease snapshot, before any Standing decision.
+A grant whose decision began before that snapshot MUST decide again.
+The service MUST decide it
 again, asking nobody, for the subject a lease names and on the lease's own
 resource, a card and `awake` alike (abstraction-rights RIGHTS-R23):
 
@@ -477,11 +556,28 @@ resource, a card and `awake` alike (abstraction-rights RIGHTS-R23):
   `renew_by` unmoved, so one transient outage costs the holder nothing; the
   lease ends at that `renew_by` only when every decision within one
   lifetime (RES-L4) fails;
-- on each committed rights change, before the edit returns
-  (`DecisionPolicy.OnChange`), and on the host's expiry clock, which covers a
-  rule that expires: each lease its rule refuses ends, with `revoked` as the
-  audit answer, and a decision that cannot be obtained ends nothing there
-  (`Book.Recheck`).
+- on each committed rights change, before the edit returns, and at each
+  rule's expiry (`DecisionPolicy.OnChange`): each lease its rule refuses
+  ends, with `revoked` as the record's answer, and a decision that cannot be
+  obtained ends nothing there (`Book.Recheck`). After its decisions, a
+  checked edit waits outside the Book lock until no unneeded platform wake
+  request remains on or running. This wait continues after the check's
+  deadline. The Host's startup and expiry checks do not wait for the
+  platform.
+
+The serving Host starts a check without delaying other calls. A permitted
+check or renewal can enable wake for the same unexpired restored lease.
+An unavailable decision preserves its deadline and leaves the restored wake
+inactive. Without a Standing policy, restored leases keep wake inactive.
+
+A permit can renew or activate a restored lease only for the current Host
+while it admits starts. A Book that has never had a Host can renew a lease
+as usual. A refusal still ends the same lease while the Host stops or after it
+finishes. A refusal begun with one Host and returned while another serves
+the Book is dropped. A check begun with no Host can still end the same
+lease. A checked pass reports an unavailable or cancelled decision when it
+drops a refusal. A dropped renewal leaves the caller's live lease `applied`
+with its old `renew_by`.
 
 The additive Go `Book.RecheckChecked` reports unavailable decisions to checked
 rights-change composition while preserving their leases. The published void
@@ -490,28 +586,42 @@ and per-pass deadline expiry are not refusal decisions.
 
 A connection-owned hold is ended by the service that owns its connection.
 The provider kit's holder reads a refused renewal as an ended lease and unloads
-the component that used it. The holder's next acquire is decided, and asked,
+the component that used it. When a check ends a lease that lives with its
+bound process (RES-L4), the service also puts a yield request for that lease
+into its holder's `Observe`, with `abstraction.resource/revoked` as the reason.
+The holder renews the lease once, reads it ended, and unloads the component at
+once, or as soon as a running request ends; its answer removes the request.
+The holder's next acquire is decided, and asked,
 as a first one is.
 
-**[RES-L8] A waiting acquire names its holder.** Resource registers the
-family `card` in job's waiting-word catalogue (abstraction-job JOB-A15).
-While an `Acquire` of a card waits on a yield request, the service MUST
-record `card:held_by:<program>` for that asker and pool, naming the holder
-asked last: a lease's program as the table names it, verified or claimed.
-`<program>` is formed from that name:
-
-- an image path gives its base name, with Windows' `.exe` removed;
-- a package family, with or without `msix:`, gives its package name
-  without the publisher id.
-
-It is lowercased, each character outside `[a-z0-9_.-]` is written `_`, and
-it is cut so the word stays within 64 bytes. The word is set when a yield
+**[RES-L8] A waiting acquire reads that another app holds the card.**
+Resource registers the family `card` in job's waiting-word catalogue
+(abstraction-job JOB-A15). While an `Acquire` of a card waits on a yield
+request to another holder, the service MUST record
+`card:held_by:another-app` for that asker and pool. The waiting app never
+reads which program holds the card; the Panel's Device page names the
+holder by its registration (RES-T4; architect rulings 2026-11-22
+RESOURCE-TABLE-PUSH and 2026-11-24 item 44.3). A yield request to the
+asker's own other lease records no word. The word is set when a yield
 request goes out. It stays while any `Acquire` of that asker on that pool
 waits and is removed when the last one returns, so a release clears it
 with the grant that follows, with no timer. It asks nobody a question and
-sends no notification. The service reads the word in process
-(`Book.Waiting`); its wire read and its relay to jobs and clients are under
-[Not built](#not-built).
+sends no notification. `Book.Waiting` retains that in-process aggregate.
+`AcquireRequest` binds a caller-chosen request key to the caller's subject
+for one acquire, under the same rights and admission checks as `Acquire`.
+While that acquire waits on another app's card yield, `ObservePending`
+reads its own word and revision. With no named wait, the word is empty.
+Each occurrence starts at revision 1. Its revision advances on a word
+change or when the acquire ends. An observer already following an ended
+occurrence receives its terminal revision even when the key is reused.
+A duplicate pending key for that subject is invalid before the rights
+decision. A different subject reads the same `none` as an unused key.
+Revision 0 returns immediately. Other observations wait for a change or
+the caller's bounded wait, using only the book's change events. An
+observation with a nonzero revision of a key that has not begun waits until
+the caller's own `AcquireRequest` under that key begins, so a client may
+start following a request before sending it. Clients can
+fall back to `Acquire` on an older runtime's `unknown_method` reply.
 
 **[RES-L9] A load leases what it uses, at the largest size that fits.**
 An engine whose memory depends on a size it chooses (a chat engine's
@@ -522,7 +632,10 @@ that can run at more than one size names them largest first
 no-yield acquire (RES-L6) and start the largest it is granted; only when
 none fits does it `Acquire` the smallest, asking holders to yield as
 RES-L2 orders. The engine then reports the size it loaded, never the size
-it planned (modelhost MODELHOST-H10).
+it planned (modelhost MODELHOST-H10). An amount stated before any load can
+miss the engine's buffers. A holder given `holder.Options.Needs` reads its
+lease's verified rows once the component is ready and leases at least that
+measured need on every later load of the component.
 
 This is how a holder yields by shrinking. A larger load that does not fit
 beside a resident one asks it to yield; the resident one yields once its
@@ -566,22 +679,44 @@ provider kit's holder labels each lease when it is granted
 forwards does not know the app that asked, and its label is the model
 alone.
 
-The lease audit is one JSON object per line. Three of its events are the
-person's Memory record, and their fields are these:
+Every ask, yield and refusal is one INFO record in the logging service,
+written under the service's own emitter (architect ruling 2026-11-27, item
+2). In the runtime that emitter is the runtime's program. The record's
+`oa_event` attribute is `resource.` and the event's name, and its other
+attributes are strings. `oa_event`, `resource` and `took_ms` are public.
+Every other attribute names a program or what it holds, which
+`abstraction.resource/table.read` guards (RES-T4). Each is a private value
+whose key ends `.private`, and it reaches only the emitter and the person's
+own log viewer (logging LOG-P12). Another app that holds an
+`application-log@1` rule on the runtime reads the event, its resource and
+its time. Three events are the person's Memory record, and their attributes
+are these, each named below without its `.private` suffix:
 
-- `label`: `at`, `lease`, `holder` (the lease's program) and `label`,
+- `resource.label`: `lease`, `holder` (the lease's program) and `label`,
   written when a label changes.
-- `freed`: `at`, `holder`, `lease` and `label` of the lease that yielded,
-  `asker`, `asker_lease` (the lease the asker got, absent when it got
-  none), `resource` and `amount` (the bytes the instrument confirmed),
+- `resource.freed`: `holder`, `lease` and `label` of the lease that
+  yielded, `asker`, `asker_lease` (the lease the asker got, absent when it
+  got none), `resource` and `amount` (the bytes the instrument confirmed),
   one per confirmed yield, written when the `Acquire` that caused it ends.
-- `foreign`: `at`, `asker`, `holder` (the program holding the most memory
-  no lease covers, other than the asker), `resource` and `amount` (its
-  bytes), written when an `Acquire` ends `insufficient` or
+- `resource.foreign`: `asker`, `holder` (the program holding the most
+  memory no lease covers, other than the asker), `resource` and `amount`
+  (its bytes), written when an `Acquire` ends `insufficient` or
   `holders_refused` while the table shows such memory.
 
-An empty `label` is absent. Records also carry `amount` and `took_ms`
-where those are zero; a reader ignores fields it does not use.
+The record's time is the event's time. An empty attribute is absent.
+`amount` and `took_ms` are always present, and a reader ignores attributes
+it does not use. Held by: `go/service/records_test.go` and monitor
+`TestAnotherAppReadsNoProgramFromTheMemoryRecords`.
+
+A Host joins the records of its stopped borrower requests before giving
+up their Book (RES-L11). Each request still gets its own ask record.
+
+While a Host serves, a `Release`, a refused `Renew` and a refusing
+`Answer` queue their records in the same locked step as the change and
+return without waiting for the write. A refusal is queued before the
+ask record. These calls wait for their own records with no Host or during
+its final join. A limit refusal before lease admission creates no lease
+record.
 
 The app whose load foreign memory blocks reads "Not enough memory: another
 program holds memory OpenAbstractions doesn't manage." The provider kit's
@@ -590,20 +725,97 @@ the program and its size stays in the provider's log, because another
 program's holdings are what `abstraction.resource/table.read` guards
 (RES-T4).
 
+**[RES-L11] Lease groups.** A holding is a lease whose memory other
+leases use: model residency holds one lease per model per resource and
+lends that memory to engines (architect ruling 2026-11-24, 4a). The
+holding's owner records each borrower lease with `AddBorrower`, ends the
+record with `RemoveBorrower`, and asks every borrower to yield with
+`YieldBorrowers`. The caller of all three MUST hold `holding`, an acquired
+lease of its own, and MUST hold `abstraction.resource/lend` on that lease's
+resource, decided for the bound caller after ownership is read; otherwise
+`not_permitted`, and `unavailable` when the decision point cannot answer.
+`borrower_lease` MUST be a live lease (`unknown_lease`) of a program of the
+caller's account (`not_permitted` across accounts) on a resource of the
+holding's pool (`other_pool`, RES-L2's pools). `AddBorrower` names that
+program in `borrower_program`, as rights names it: the lender takes it from
+the identity the transport bound to the `Borrow` call. The service compares
+it with the holder of `borrower_lease` under the book's lock, by the subject
+program comparison rights uses (`identity.SameSubjectProgram`), and a
+different program reads `not_permitted`; a check made from a separate
+`Table` read could race with a lease ending and its id being reused. The
+holding itself, a connection-held lease, a holding with borrowers, and any
+lease while the holding is itself a group member read `invalid`: groups are
+one level deep. A group has at most 16
+borrowers (`MaxBorrowers`); a seventeenth reads `full`. Adding a member
+again, and removing a lease that is no member, read `applied`. `borrowers`
+is the group's count after the change; for `YieldBorrowers` it is the
+number of borrowers asked, and it is 0 for `not_permitted` and
+`unavailable`. A group call with no call place reads `unavailable`
+before the lend decision or a change. A member leaves when its lease ends,
+by release, expiry, a confirmed yield or a revocation. The group ends
+with its holding. Groups survive a restart with their leases.
+
+`YieldBorrowers` puts one yield request to each member as `Acquire` does
+(RES-L3): the request names the caller's program as its `reason` and stands
+for up to `MaxAcquireWait`, and the call returns once every request is in
+the page `Observe` reads. A confirmed yield ends that borrower's lease. The
+caller's `reason` text is kept in the `yield_borrowers` record
+(`asker`, `asker_lease` the holding, `resource`, `requested` the count,
+`answer` the reason); each answer is an `ask` record as RES-L2 writes it.
+
+A stopping or stopped Host makes new borrower requests `unavailable` with
+zero borrowers. It ends an unanswered request as `unanswered` and joins its
+record. A confirmation read that was already started can still confirm a
+yield if it measures the memory freed. Cancelling the call that asked does
+not cancel its requests.
+Each group change is a `borrower` record (`asker`, `asker_lease` the
+holding, `lease` the borrower, `answer` `added` or `removed`), and each
+refusal is a `refused` record naming the method.
+
+**[RES-L12] Ask order.** In `Acquire`'s ask loop a group's borrowers are
+asked before its holding, and the holding is asked only once no borrower
+remains: RES-L9's plan is taken, each holding in it is preceded by its live
+borrowers, and a holding is passed over while any member still stands. A
+borrower whose memory the person keeps (RES-L3) is never asked, and its
+holding stays unasked while it lives. `AcquireFree` (RES-L6) is unchanged.
+A borrower answers a yield as it does today: the model host restarts or
+shrinks its engine (RES-L9).
+
+**[RES-L13] Imported memory is counted once.** The holding's lease is
+credited with what its owner's process holds, by RES-L2's crediting of a
+subject's measured bytes. Where the instrument attributes an imported
+allocation to the importing process, each borrower process bound with
+`BindProcess` is credited its measured bytes less the amounts of the
+holdings of that pool its lease borrows from, floored at zero, and the
+pool's global charge for that process is reduced by the same bytes. The
+holding's own reservation still counts in full against what is free, and
+the credit taken off a borrower never exceeds the holdings it borrows from.
+For a device holding (`card:<n>`), the credit requires a confirmed import.
+`AddBorrower` records the offer and establishes group membership. The book
+has no import confirmation, so it charges the borrower its full measured
+bytes for an offered device holding, including in a shared memory pool.
+
+Whether an instrument attributes imports is a recorded fact of the
+instrument (its `AttributesImports`). `windows-gpu-counters` does: on the
+Radeon 8060S a 512 MiB exportable allocation imported read-only showed in
+full in both the exporter's and the importer's `\GPU Process Memory` Total
+Committed while the adapter's committed memory grew by it once
+(`research/loans-2b/README.md`). Every other instrument records no such
+measurement and credits a borrower its measured bytes unchanged.
+
 ## Wake lease
 
-**[RES-A1] The wake lease.** The wake lease that rights carries today is the
-`awake` resource's lease; it moves under `leases@1` in the release that
-ships this contract, and rights keeps the rule `May hold awake`.
+**[RES-A1] The wake lease.** The wake lease is the `awake` resource's lease
+under `leases@1`, and rights keeps the rule `May hold awake`.
 
-What moved is the record. A wake lease is a lease of resource `awake`, a row
+A wake lease is a lease of resource `awake`, a row
 of this table carrying its `lease`, its `grant` and why it is held, so one
 reader answers who holds the card and who holds the wake lease. Every reader
 of the wake lease reads those rows: `openabstractions resources awake` from
 the table, and `rights holds` through the book the rights service was
 composed with.
 
-What stayed is the lifetime. The platform request is released when the
+The platform request is released when the
 holder closes, exits or is killed, and a request-response profile carries
 one call under a bounded deadline, so a lease carried by such a call would
 end at that deadline while the holder was still connected
@@ -626,6 +838,13 @@ holder (revoked, blocked or expired), the service MUST end every wake lease
 that holder acquired, and the platform request with the last one. The
 holder's next acquire is decided, and asked, as a first one is.
 
+System and display requests each have one platform operation at a time.
+The Book schedules them outside its lock. An ordinary grant or release
+while a Host serves does not wait for the platform. A checked connection
+hold waits for an active system request, or for its own attempt to turn it
+on. A failed attempt or Host stop ends that hold and returns an error.
+A checked revoke waits for unneeded requests to finish releasing (RES-L7).
+
 An acquired wake lease keeps the machine awake while its holder holds a
 card. While any lease of `awake` granted through `Acquire` lives whose
 holder also holds a lease on a `card:<n>`, the service MUST hold one
@@ -635,34 +854,54 @@ platform wake request (Windows `PowerSetRequest` with
 wake lease released or expired, or the last card lease of its holder. A
 wake lease with no card lease beside it takes a system-required request
 (VISION 2026-10-02 (1)), released with the last such lease.
-The display is required because GPU work alone takes this lease and, on a
-Modern Standby machine, the display turning off is the standby entry: on
-2026-10-02 the Radeon 8060S machine entered standby on its display timeout
-under a system-required request, and a display-required one held it out
-through every GPU run (`research/live-runs/2026-10-02.md`, "Modern
-Standby"). An execution-required request alone keeps a process running in
-standby but does not hold standby off: measured the same day, standby
-began 30 s after a display request ended while an execution-required one
-was held, and the holding process wrote a line every second for 12 minutes
-with no gap; the GPU is refused in standby (RES-G4). The display request
-also holds off the screen saver and the lock, which is why it lives only
-beside a card lease. No system setting changes. Other holds, a download's, require the system alone. The
+
+Restored wake and card leases each need fresh permission before they count
+toward that request. A permitted wake lease uses the system request while
+its paired card lease awaits permission. After `Close` returns, the Host
+admits no new platform wake callback. An admitted callback can reach the
+operating system after `Close`. `Serve` waits for it without a time limit
+and releases both requests. Releases, expiries and refusals that the Book
+processes during the wait still take effect. Saved leases retain their
+deadlines and a new Host checks them again. A connection hold arriving while
+the Host stops returns an error.
+The display is required because, on a Modern Standby machine, the display
+turning off is the standby entry, and the GPU is refused in standby
+(RES-G4); [HISTORY.md](HISTORY.md#2026-10-02-the-wake-lease-keeps-the-display-on-and-a-declared-card-gets-it)
+holds the measurements. The display request also holds off the screen saver
+and the lock, which is why it lives only beside a card lease. No system
+setting changes. Other holds, a download's, require the system alone. The
 composition supplies the card/display request (`BookOptions.KeepAwake`)
 and the non-card system request (`BookOptions.KeepSystemAwake`); a book
 without the respective hook records the lease and keeps nothing awake. A provider running
 GPU work takes its wake lease this way (RES-G5) and never calls the
 platform itself.
 
+## Power source and core load
+
+**[RES-P1] Readings.** The `platform` package reads the machine's power
+source and core load without elevation, for policies that change with them:
+the decode policy (provider kit INF-MP14) today, and the ruling's deferred
+chunk proofs and mains-only packing next (rulings 2026-11-22 §2). On Windows
+`ReadPower` calls `GetSystemPowerStatus`: AC offline is battery, an unknown
+line status is an error, and the charge is known only for a present
+battery. `ReadCPUTimes` calls `GetSystemTimes`, whose kernel time includes
+the idle time, and `GetProcessTimes` for this process. `OthersBusy` compares
+two readings: the share of core time busy outside this process.
+`ReadDiskTimes` reads the counters of the volume holding a path with
+`IOCTL_DISK_PERFORMANCE` on a volume handle opened with no access rights:
+the disks' idle time and the query time, in 100 ns ticks. `Busy` compares
+two readings: the share of time the volume's disks were busy. The provider
+kit's pack on ingest reads it (INF-MP15). Elsewhere all three readings
+report `errors.ErrUnsupported`, and a caller counts the machine as on mains
+with idle cores and an idle disk and logs it.
+
 ## GPU faults
 
 A GPU driver reset ends every engine on the adapter. On Windows it is a
 Timeout Detection and Recovery (TDR): a GPU dispatch running past the
-watchdog (about 2 s by default) makes the driver reset the adapter. On
-2026-10-01 the owner's Radeon 8060S reset three times: a research D3D12
-shader, PyTorch/ROCm MIOpen's live solver search during Modern Standby, and
-a wrapper padding attention to 27280 tokens on the SDPA math fallback (the
-last two in `research/live-runs/2026-10-01-rocm.md`, runs b and c). These
-rules are owned by the provider kit's `gpufault` package beside `holder`,
+watchdog (about 2 s by default) makes the driver reset the adapter;
+[HISTORY.md](HISTORY.md#2026-10-01-gpu-faults-and-the-acquired-wake-lease)
+records the three resets these rules answer. These rules are owned by the provider kit's `gpufault` package beside `holder`,
 because a reset is first a lease event: the engines the holder started are
 gone, and their leases must be given back. A provider composes one Guard,
 attaches its holders, and asks the Guard before every load and every GPU
@@ -701,10 +940,6 @@ never as a quiet machine; it is subscribed again after a backoff of 1 s
 doubling to a minute, with query errors tolerated so a missing
 WerKernel channel keeps the System log, and a subscription that stands
 clears the blindness. Records inside one window are one fault.
-
-On 2026-10-01 each of the three resets wrote WerKernel 1001 first and the
-Application log's LiveKernelEvent about ten seconds later; none wrote a
-Display 4101.
 
 **[RES-G2] Every engine on the adapter is lost.** On a reset the provider
 MUST stop every component of every holder it runs by that component's own
@@ -791,13 +1026,16 @@ RES-G5 and recovers through RES-G2..G4, whatever the delay.
 
 | service | call | outcomes |
 |---|---|---|
-| `table@1` | `Resources` | `ok` with the machine's resource names |
-| `table@1` | `Holders` | `ok` with the resource's rows, `capacity`, `held`, `observed`, `instrument`; `invalid` for an empty name, `unavailable` if the policy decision cannot answer |
+| `table@1` | `Resources` | `ok` with the machine's resource names, `unavailable` if no reading place is available |
+| `table@1` | `Holders` | `ok` with the resource's rows, `capacity`, `held`, `observed`, `instrument`; `invalid` for an empty name, `unavailable` if no reading place is available or the policy decision cannot answer |
 | `leases@1` | `Acquire` | `acquired`, `insufficient`, `holders_refused`, `not_permitted`, `unavailable`, `invalid`; `forbidden` is reserved for peer refusal and does not replace a hold-rights `not_permitted` |
-| `leases@1` | `Renew`/`Release`/`Label` | `ok` with `applied` true or false and the lease if one still stands |
-| `leases@1` | `Observe` | `ok` with a page of `YieldRequest`s; `invalid` for a wait outside its bound |
+| `leases@1` | `Renew`/`Release`/`Label` | `ok` with `applied` true or false and the lease if one still stands, `unavailable` for `Label` if no record place is available |
+| `leases@1` | `Observe` | `ok` with a page of `YieldRequest`s, `invalid` for a wait or cursor outside its bound, `unavailable` when no wait place is available and the immediate read is empty |
 | `leases@1` | `Answer` | `ok` with `recorded` true or false; `invalid` for an unrecognized answer |
-| `leases@1` | `BindProcess` | `bound`, `unverifiable`, `refused`, `invalid`; `forbidden` and `unavailable` are reserved |
+| `leases@1` | `BindProcess` | `bound`, `unverifiable`, `refused`, `invalid`, `unavailable` if no reading place is available; `forbidden` is reserved for peer refusal |
+| `leases@1` | `AddBorrower` | `applied`, `unknown_lease`, `not_permitted`, `other_pool`, `full`, `invalid`, `unavailable` with the group's `borrowers` (RES-L11); `forbidden` is reserved for peer refusal and does not replace a lend-rights `not_permitted` |
+| `leases@1` | `RemoveBorrower` | `applied`, `not_permitted`, `unavailable` with the group's `borrowers` (RES-L11); `forbidden` is reserved for peer refusal and does not replace a lend-rights `not_permitted` |
+| `leases@1` | `YieldBorrowers` | `applied` with the number of borrowers asked, `not_permitted`, `unavailable` (RES-L11); `forbidden` is reserved for peer refusal and does not replace a lend-rights `not_permitted` |
 
 The five `ok` reply envelopes contain their payload exactly for `ok`; they
 reserve `forbidden`, `unavailable`, `invalid` and `unknown` as typed
@@ -808,14 +1046,31 @@ typed reply. A yield request's
 own answer, once recorded in `asked`, is `yielded`, `refused` (with its
 reason after `": "`) or `unanswered`.
 
+The record places also cover `Acquire`, `AcquireFor` and `AcquireFree`.
+When no place is available, the call returns `unavailable` before any
+Rights decision or change, with no asked holders. The same outcome for
+another reason keeps its own meaning.
+
 ## Bounds
+
+The Host keeps 64 framed call places. `Acquire`, `AcquireFor`,
+`AcquireFree`, `Label` and group calls can use at most 16 of them
+concurrently, 12 per app. `Resources`, `Holders` and `BindProcess` can
+use at most four, three per app. All boxes of the same app count together.
+`AcquireFor` counts against the job owner's app after the
+designated-runner check. `Observe` can keep up to 32 waiting calls, with at
+most 24 positive-wait calls for one app. The per-app place lasts until its
+handler ends. An immediate read uses no wait place.
+`Renew`, `Release` and `Answer` have no separate limit. A cancellation
+does not return a place until its handler ends.
 
 Table: a sample stands for up to its age bound (2 s) before `fresh` reads
 the instrument again; rows below 256 MiB (Windows instrument) are left out.
 [Leases](https://openabstractions.github.io/reference.html#concept-resource.leases): `wait_ms` on `Acquire` is 0..120000, clamped to the connection's own
 deadline, which the service raises to `MaxAcquireWait` (120 s) plus a
 ten-second margin whenever the lease book is served; `wait_ms` on `Observe`
-is 0..30000. A lease not renewed within its lifetime (30 s by default) ends;
+is 0..30000. A lease group has at most 16 borrowers (RES-L11), and a
+`YieldBorrowers` request stands for up to 120 s. A lease not renewed within its lifetime (30 s by default) ends;
 a holder's yield is confirmed within the settle bound (16 s by default)
 before it reads `unanswered`. GPU faults: a reset record settles
 for 10 s before a probe; an engine exit within 30 s of a reset record is the
@@ -845,10 +1100,7 @@ the local Job compatibility APIs remain pending the existing D30 disposition.
 
 ## Not built
 
-`abstraction.resource/leases@1` version 1 kills nothing, boosts nothing and
-schedules no compute (RES-L5). Amount ceilings per rule wait for a rights
-rule that carries an amount; when built, a lease queues by that ceiling
-rather than being reordered by `since` (RES-L5). A model catalogue is not
+A model catalogue is not
 this service's job: which models exist and which server serves them is
 `abstraction.router/router@1`, which reads this table for its residency
 answer rather than measuring anything itself. A second, more exact
@@ -871,15 +1123,8 @@ Both `table@1` and `leases@1` answer on the endpoint named
 writing half; its rename to `resource-v1` waits for the wire renames of
 0.8.0.
 
-RES-L8's waiting word has no wire read. `leases@1` has no method that
-returns it and `AcquireResult` is closed, so a program waiting in `Acquire`
-from another process, such as the model host or ComfyUI's card helper,
-cannot read it, and no job provider relays it into
-`OperationSnapshot.waiting` (abstraction-job JOB-A15). Its surface, a read
-on resource's next `leases` version or a progress word on a blocking
-`Acquire`, is decided with that version. A holder whose image is an
-interpreter, such as an application's own `python.exe`, reads as the
-interpreter's name; naming it by its application is open.
+Job providers have yet to relay `ObservePending` into `OperationSnapshot.waiting`
+(abstraction-job JOB-A15).
 
 GPU faults (RES-G1..G7) are consumed by the model host, the Lemonade
 provider (`lemonaded`) and the PyTorch provider (`pytorchd`), each of which

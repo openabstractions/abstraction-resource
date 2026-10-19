@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -45,6 +44,23 @@ type FreeLeases interface {
 	AcquireFree(string, int64) (res.AcquireFreeResult, error)
 }
 
+// WatchedLeases is a lease service whose acquire reports the wait's word
+// as it changes, card:held_by:another-app while another app's yield is
+// awaited and "" when the acquire returns (CONTRACT.md RES-L8). The
+// resource client is one.
+type WatchedLeases interface {
+	AcquireWatched(context.Context, string, int64, time.Duration, func(string)) (res.AcquireResult, error)
+}
+
+type waitingWordKey struct{}
+
+// WithWaitingWord has the holder's yielding acquires under ctx report their
+// waiting word to report, through a lease service that offers
+// WatchedLeases. report receives "" once the acquire returns.
+func WithWaitingWord(ctx context.Context, report func(word string)) context.Context {
+	return context.WithValue(ctx, waitingWordKey{}, report)
+}
+
 // Owned is one component started by this provider. Stop must target only this
 // instance and return true only after its resource use is confirmed to end.
 // PID is zero when no directly spawned process can be bound to the lease.
@@ -54,6 +70,19 @@ type Owned interface {
 	Alive() bool
 	Stop() bool
 }
+
+// Exiter is an Owned that signals its own exit: Exited closes when Alive
+// turns false. The holder waits on it and reads no component's liveness on
+// a clock; an Owned without it is checked every Renew interval.
+type Exiter interface {
+	Exited() <-chan struct{}
+}
+
+// LastingAfter marks a lease that lives as long as its bound process
+// (CONTRACT.md RES-L4): the service writes such a lease's renew_by once, far
+// out, and the holder renews no lease whose renew_by is further away than
+// this.
+const LastingAfter = 24 * time.Hour
 
 // ExitConfirmer is an Owned that tells an exit it saw from one whose
 // resource use is confirmed to end: a process tree whose supervisor could
@@ -78,7 +107,12 @@ func stopped(o Owned) bool {
 }
 
 // Component is the adapter's resolved load. Amount is a configured admission
-// estimate. Start executes only after Acquire succeeds.
+// estimate. Start executes only after Acquire succeeds, within the context of
+// the Ensure that loads it: the caller's deadline bounds the start's own
+// synchronous work, and the component it starts outlives the call.
+// If Start refuses after starting a component, it returns that Owned with
+// the error. The holder stops it without using it and keeps its lease until
+// the stop is confirmed (CONTRACT.md RES-L4).
 //
 // Smaller are the smaller loads the same component can run instead, largest
 // first, each with its own Amount and Start: a chat engine at a smaller
@@ -88,7 +122,7 @@ func stopped(o Owned) bool {
 // Smaller is ignored.
 type Component struct {
 	Amount  int64
-	Start   func() (Owned, error)
+	Start   func(context.Context) (Owned, error)
 	Smaller []Component
 }
 
@@ -132,6 +166,19 @@ type Options struct {
 	// when it is granted, as app: model; "" leaves it unlabelled. A label
 	// set through Holder.Label for that component wins (RES-L10).
 	Label func(name string) string
+	// Needs, when set, keeps each component's need measured at load
+	// (RES-L9): once a component is ready, the holder reads its lease's
+	// verified rows afresh and records a sum above the granted amount.
+	// Every later load of that component leases at least the recorded
+	// need. A component with Smaller loads keeps its own amounts.
+	Needs Needs
+}
+
+// Needs keeps the bytes a component was measured to use at load, by
+// component name. Need answers 0 for a component never measured.
+type Needs interface {
+	Need(name string) int64
+	Measured(name string, bytes int64)
 }
 
 // Lost is one component LoseAll found started: its name, whether a call was
@@ -237,10 +284,11 @@ func (f *Failure) Error() string {
 func (f *Failure) Unwrap() error { return f.Err }
 
 type resident struct {
-	owned  Owned
-	lease  string
-	amount int64
-	last   time.Time
+	owned    Owned
+	lease    string
+	amount   int64
+	last     time.Time
+	startErr error
 }
 type slot struct {
 	mu       sync.Mutex
@@ -315,6 +363,10 @@ type held struct {
 	// ended is set, under the holder's mu, when the service refused a
 	// renewal. The component unloads when its own lock is next free.
 	ended bool
+	// lasting is set, under the holder's mu, once the service reports the
+	// lease's renew_by LastingAfter or further out: the lease lives as long
+	// as its bound process and is renewed no more.
+	lasting bool
 }
 
 // Holder owns the lease lifecycle for independently loaded components. The
@@ -329,9 +381,10 @@ type Holder struct {
 	// component lock: a component lock is held through a whole load.
 	leases map[string]*held
 	// loaded is every component name whose load finished and which has not
-	// been unloaded since, under mu. Residents reads only it, so a
-	// description never waits for a component lock a load holds.
-	loaded map[string]bool
+	// been unloaded since, with its lease's amount and last use, under mu.
+	// Residents and Loaded read only it, so a description never waits for a
+	// component lock a load holds.
+	loaded map[string]loadedFacts
 	// renewMu keeps renewal passes one at a time.
 	renewMu sync.Mutex
 	// sweeping is true while an idle and liveness pass runs.
@@ -344,6 +397,11 @@ type Holder struct {
 	labels    map[string]string
 	closed    chan struct{}
 	closeOnce sync.Once
+	// wake asks keep for a pass now: a component exited or a renewal
+	// ended a lease. rearm asks keep to arm its timer again: a lease was
+	// granted or a component became resident.
+	wake  chan struct{}
+	rearm chan struct{}
 }
 
 func New(opts Options) (*Holder, error) {
@@ -368,7 +426,7 @@ func New(opts Options) (*Holder, error) {
 	if opts.YieldWait <= 0 {
 		opts.YieldWait = opts.Wait / 2
 	}
-	return &Holder{opts: opts, slots: map[string]*slot{}, leases: map[string]*held{}, loaded: map[string]bool{}, unused: map[string]struct{}{}, labels: map[string]string{}, closed: make(chan struct{})}, nil
+	return &Holder{opts: opts, slots: map[string]*slot{}, leases: map[string]*held{}, loaded: map[string]loadedFacts{}, unused: map[string]struct{}{}, labels: map[string]string{}, closed: make(chan struct{}), wake: make(chan struct{}, 1), rearm: make(chan struct{}, 1)}, nil
 }
 
 // hold registers a granted lease for renewal from the moment of its grant,
@@ -377,6 +435,43 @@ func (h *Holder) hold(lease, name string) {
 	h.mu.Lock()
 	h.leases[lease] = &held{name: name}
 	h.mu.Unlock()
+	h.rearmKeep()
+}
+
+// nudge asks keep for a pass now.
+func (h *Holder) nudge() {
+	select {
+	case h.wake <- struct{}{}:
+	default:
+	}
+}
+
+// rearmKeep asks keep to arm its timer for what is now due.
+func (h *Holder) rearmKeep() {
+	select {
+	case h.rearm <- struct{}{}:
+	default:
+	}
+}
+
+// watchExit nudges keep when o exits, so its lease is given back on the
+// exit itself; it ends with the holder.
+func (h *Holder) watchExit(o Owned) {
+	exiter, ok := o.(Exiter)
+	if !ok {
+		return
+	}
+	exited := exiter.Exited()
+	if exited == nil {
+		return
+	}
+	go func() {
+		select {
+		case <-exited:
+			h.nudge()
+		case <-h.closed:
+		}
+	}()
 }
 
 // Label sets the words name's lease is labelled with, as app: model, for a
@@ -482,6 +577,7 @@ func (h *Holder) names() []string {
 	return names
 }
 
+// Snapshot reports the held lease and whether its component's start succeeded.
 func (h *Holder) Snapshot(name string) (lease string, loaded bool) {
 	s := h.get(name)
 	s.mu.Lock()
@@ -489,13 +585,13 @@ func (h *Holder) Snapshot(name string) (lease string, loaded bool) {
 	if s.resident == nil {
 		return "", false
 	}
-	return s.resident.lease, true
+	return s.resident.lease, s.resident.startErr == nil
 }
 func (h *Holder) PID(name string) int {
 	s := h.get(name)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.resident == nil {
+	if s.resident == nil || s.resident.startErr != nil {
 		return 0
 	}
 	return s.resident.owned.PID()
@@ -511,6 +607,53 @@ func (h *Holder) Residents() []string {
 	}
 	sort.Strings(resident)
 	return resident
+}
+
+// loadedFacts is what Loaded reports of one loaded component.
+type loadedFacts struct {
+	amount int64
+	last   time.Time
+}
+
+// used restarts name's idle clock, on its resident record and on the loaded
+// facts Loaded reads.
+func (h *Holder) used(name string, r *resident) {
+	r.last = h.opts.Now()
+	h.mu.Lock()
+	if facts, ok := h.loaded[name]; ok {
+		facts.last = r.last
+		h.loaded[name] = facts
+	}
+	h.mu.Unlock()
+}
+
+// Loaded is one loaded component as a person's view of the machine reads
+// it: its lease's resource and amount in bytes, when it was last used, and
+// when the idle check unloads it if nothing uses it.
+type Loaded struct {
+	Name     string
+	Resource string
+	Amount   int64
+	LastUsed time.Time
+	UnloadAt time.Time
+}
+
+// Loaded reports the loaded components in name order without taking any
+// component lock. UnloadAt is LastUsed plus the component's idle time; an
+// active component's idle clock restarts at the check, so it is the
+// earliest the check unloads it.
+func (h *Holder) Loaded() []Loaded {
+	h.mu.Lock()
+	out := make([]Loaded, 0, len(h.loaded))
+	for name, facts := range h.loaded {
+		out = append(out, Loaded{Name: name, Resource: h.opts.Resource, Amount: facts.amount, LastUsed: facts.last})
+	}
+	h.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	for i := range out {
+		out[i].UnloadAt = out[i].LastUsed.Add(h.idleFor(out[i].Name))
+	}
+	return out
 }
 
 // Begin reserves one use before Ensure. An adapter without an external
@@ -670,13 +813,21 @@ func (h *Holder) ensure(ctx context.Context, name string, prepare func() (Compon
 	}
 	if r := s.resident; r != nil {
 		why := "component exited"
-		if h.leaseEnded(r.lease) {
+		if r.startErr == nil {
+			h.confirmLasting(r.lease)
+		}
+		if r.startErr != nil {
+			why = "failed start"
+		} else if h.leaseEnded(r.lease) {
 			why = "lease ended"
 		} else if r.owned.Alive() {
-			r.last = h.opts.Now()
+			h.used(name, r)
 			return nil
 		}
 		if !h.unloadLocked(name, s, why) {
+			if r.startErr != nil {
+				return &Failure{Stage: StageStart, Err: r.startErr}
+			}
 			return &Failure{Stage: StageStart, Err: errors.New("previous lease could not be released")}
 		}
 	}
@@ -688,7 +839,7 @@ func (h *Holder) ensure(ctx context.Context, name string, prepare func() (Compon
 			return h.acquireWaiting(ctx, amount)
 		}, false)
 		if err != nil {
-			if live != nil && ctx.Err() != nil && ownerCtx.Err() == nil {
+			if lease == "" && live != nil && ctx.Err() != nil && ownerCtx.Err() == nil {
 				return &Failure{Stage: StageCancel, Err: ErrSpeculativeCancelled}
 			}
 			return err
@@ -706,14 +857,15 @@ func (h *Holder) ensure(ctx context.Context, name string, prepare func() (Compon
 }
 
 // acquireWaiting is Ensure's acquire: holders are asked to yield within the
-// configured wait (RES-L2). A holder that refused only because a request was
-// still using its component yields once that request ends (RES-L3), so the
-// acquire is asked again while ctx lasts, up to busyRetries more times; any
-// other refusal is the answer.
+// configured wait (RES-L2), and no ask waits past ctx. A holder that refused
+// only because a request was still using its component answers
+// busy:request and yields once that request ends (RES-L3), so the acquire
+// is asked again while ctx lasts. Each ask waits at that holder for the
+// request's end up to its YieldWait. Any other refusal is the answer.
 func (h *Holder) acquireWaiting(ctx context.Context, amount int64) (*res.Lease, error) {
-	result, err := h.opts.Leases.Acquire(h.opts.Resource, amount, h.opts.Wait)
-	for retry := 0; retry < busyRetries && err == nil && ctx.Err() == nil && heldByARequest(result); retry++ {
-		result, err = h.opts.Leases.Acquire(h.opts.Resource, amount, h.opts.Wait)
+	result, err := h.acquireWithin(ctx, amount)
+	for err == nil && ctx.Err() == nil && heldByARequest(result) {
+		result, err = h.acquireWithin(ctx, amount)
 	}
 	if err != nil || result.Outcome != res.AcquireOutcomeAcquired {
 		failure := &Failure{Stage: StageAcquire, Result: result, Err: err}
@@ -726,6 +878,23 @@ func (h *Holder) acquireWaiting(ctx context.Context, amount int64) (*res.Lease, 
 		return nil, &Failure{Stage: StageAcquire, Result: result, Err: errors.New("acquired without lease ID")}
 	}
 	return result.Lease, nil
+}
+
+// acquireWithin is one Acquire whose wait for holders ends by ctx's
+// deadline when that comes before the configured wait.
+func (h *Holder) acquireWithin(ctx context.Context, amount int64) (res.AcquireResult, error) {
+	wait := h.opts.Wait
+	if deadline, ok := ctx.Deadline(); ok {
+		if left := time.Until(deadline); left < wait {
+			wait = max(left, 0)
+		}
+	}
+	if report, ok := ctx.Value(waitingWordKey{}).(func(string)); ok && report != nil {
+		if watched, ok := h.opts.Leases.(WatchedLeases); ok {
+			return watched.AcquireWatched(ctx, h.opts.Resource, amount, wait, report)
+		}
+	}
+	return h.opts.Leases.Acquire(h.opts.Resource, amount, wait)
 }
 
 // foreign is the largest measured row of the holder's resource that no lease
@@ -765,25 +934,27 @@ func (h *Holder) foreign(ctx context.Context) (program string, amount int64) {
 	return program, amount
 }
 
-// busyReason is a holder's refusal of a yield while a request uses the
-// component; busyRetries bounds how many more acquires follow such refusals.
+// reasonBusyRequest is the reason word this holder refuses a yield with
+// while a request still uses the component (CONTRACT.md RES-L3).
+// answerBusyRequest is the answer the lease book records for it in asked.
 const (
-	busyReason  = "component has an active request"
-	busyRetries = 10
+	reasonBusyRequest = "busy:request"
+	answerBusyRequest = "refused: " + reasonBusyRequest
 )
 
 // heldByARequest reports whether result was refused only by holders whose
-// components were in use: every refusal it records is busyReason.
+// components were in use: every refusal it records is busy:request, and
+// every other holder yielded or did not answer.
 func heldByARequest(result res.AcquireResult) bool {
 	if result.Outcome != res.AcquireOutcomeHoldersRefused || len(result.Asked) == 0 {
 		return false
 	}
 	busy := false
 	for _, asked := range result.Asked {
-		switch {
-		case strings.HasSuffix(asked.Answer, busyReason):
+		switch asked.Answer {
+		case answerBusyRequest:
 			busy = true
-		case asked.Answer == "yielded" || asked.Answer == "unanswered":
+		case "yielded", "unanswered":
 		default:
 			return false
 		}
@@ -822,14 +993,21 @@ func (h *Holder) EnsureSpeculative(ctx context.Context, name string, prepare fun
 		return &Failure{Stage: StageCancel, Err: ctx.Err()}
 	}
 	if r := s.resident; r != nil {
-		if !h.leaseEnded(r.lease) && r.owned.Alive() {
+		why := "component exited"
+		if r.startErr == nil {
+			h.confirmLasting(r.lease)
+		}
+		if r.startErr != nil {
+			why = "failed start"
+		} else if h.leaseEnded(r.lease) {
+			why = "lease ended"
+		} else if r.owned.Alive() {
 			return nil
 		}
-		why := "component exited"
-		if h.leaseEnded(r.lease) {
-			why = "lease ended"
-		}
 		if !h.unloadLocked(name, s, why) {
+			if r.startErr != nil {
+				return &Failure{Stage: StageStart, Err: r.startErr}
+			}
 			return &Failure{Stage: StageStart, Err: errors.New("previous lease could not be released")}
 		}
 	}
@@ -839,7 +1017,7 @@ func (h *Holder) EnsureSpeculative(ctx context.Context, name string, prepare fun
 		return h.acquireFree(free, amount)
 	}, true)
 	if err != nil {
-		if loadCtx.Err() != nil && ctx.Err() == nil {
+		if lease == "" && loadCtx.Err() != nil && ctx.Err() == nil {
 			return &Failure{Stage: StageAcquire, Err: ErrSpeculativeCancelled}
 		}
 		return err
@@ -889,6 +1067,9 @@ func (h *Holder) loadLocked(ctx context.Context, name string, s *slot, prepare f
 	if err != nil {
 		return "", err
 	}
+	if h.opts.Needs != nil && len(component.Smaller) == 0 {
+		component.Amount = max(component.Amount, h.opts.Needs.Need(name))
+	}
 	component, result, err := h.admitSized(component, acquire, speculative)
 	if err != nil {
 		return "", err
@@ -910,16 +1091,15 @@ func (h *Holder) loadLocked(ctx context.Context, name string, s *slot, prepare f
 			return "", err
 		}
 	}
-	owned, err := component.Start()
-	if err != nil {
-		h.releaseUnused(lease)
-		return "", &Failure{Stage: StageStart, Err: err}
-	}
+	owned, startErr := component.Start(ctx)
 	if owned == nil {
 		h.releaseUnused(lease)
-		return "", &Failure{Stage: StageStart, Err: errors.New("start returned no owned component")}
+		if startErr == nil {
+			startErr = errors.New("start returned no owned component")
+		}
+		return "", &Failure{Stage: StageStart, Err: startErr}
 	}
-	r := &resident{owned: owned, lease: lease, amount: amount, last: h.opts.Now()}
+	r := &resident{owned: owned, lease: lease, amount: amount, last: h.opts.Now(), startErr: startErr}
 	s.resident = r
 	s.setStarted(owned)
 	if pid := owned.PID(); pid > 0 {
@@ -928,7 +1108,17 @@ func (h *Holder) loadLocked(ctx context.Context, name string, s *slot, prepare f
 			h.report(fmt.Errorf("holder: binding %s: %w", name, bindErr))
 		} else if binding.Outcome != res.ProcessBindOutcomeBound {
 			h.report(fmt.Errorf("holder: binding %s: %s", name, binding.Outcome))
+		} else {
+			// A bound lease may now live as long as its process (RES-L4);
+			// one renewal reads the renew_by the service now gives it.
+			h.renewLease(lease)
 		}
+	}
+	if startErr != nil {
+		h.unloadLocked(name, s, "failed start")
+		// The lease identifies a start that produced an occurrence. Keep
+		// its failure even if a speculative cancellation arrived meanwhile.
+		return lease, &Failure{Stage: StageStart, Err: startErr}
 	}
 	if err := owned.Ready(ctx); err != nil {
 		if !h.unloadLocked(name, s, "readiness failed") {
@@ -940,9 +1130,39 @@ func (h *Holder) loadLocked(ctx context.Context, name string, s *slot, prepare f
 	// than Idle is not unloaded as idle before its first use.
 	r.last = h.opts.Now()
 	h.mu.Lock()
-	h.loaded[name] = true
+	h.loaded[name] = loadedFacts{amount: amount, last: r.last}
 	h.mu.Unlock()
+	h.watchExit(owned)
+	h.rearmKeep()
+	if h.opts.Needs != nil {
+		go h.measureNeed(name, lease, amount)
+	}
 	return lease, nil
+}
+
+// measureNeed records what a ready component's lease measures above its
+// grant (Options.Needs). The rows the table credits to the lease are the
+// holder's own (RES-T1, RES-T4); a figure the table withholds records
+// nothing.
+func (h *Holder) measureNeed(name, lease string, granted int64) {
+	table, ok := h.opts.Leases.(tableReader)
+	if !ok {
+		return
+	}
+	state, err := table.Holders(h.opts.Resource, true)
+	if err != nil {
+		h.report(fmt.Errorf("holder: measuring %s at load: %w", name, err))
+		return
+	}
+	var used int64
+	for _, row := range state.Holders {
+		if row.Evidence == res.EvidenceVerified && row.Lease == lease {
+			used += row.Amount
+		}
+	}
+	if used > granted {
+		h.opts.Needs.Measured(name, used)
+	}
 }
 
 // admitSized acquires a lease for component or, where it names smaller
@@ -1128,36 +1348,73 @@ func (h *Holder) renew() {
 	h.mu.Lock()
 	ids := make([]string, 0, len(h.leases))
 	for id, e := range h.leases {
-		if !e.ended {
+		if !e.ended && !e.lasting {
 			ids = append(ids, id)
 		}
 	}
 	h.mu.Unlock()
 	sort.Strings(ids)
 	for _, id := range ids {
-		e := h.entry(id)
-		if e == nil {
-			continue
-		}
-		e.mu.Lock()
-		if e.gone {
-			e.mu.Unlock()
-			continue
-		}
-		change, err := h.opts.Leases.Renew(id)
+		h.renewOnce(id)
+	}
+}
+
+// renewLease renews one lease outside a renewal pass.
+func (h *Holder) renewLease(id string) {
+	h.renewMu.Lock()
+	defer h.renewMu.Unlock()
+	h.renewOnce(id)
+}
+
+// renewOnce renews one granted lease. The caller holds renewMu.
+func (h *Holder) renewOnce(id string) {
+	e := h.entry(id)
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	if e.gone {
 		e.mu.Unlock()
-		if err != nil {
-			h.report(fmt.Errorf("holder: renewing %s: %w", e.name, err))
-			continue
-		}
+		return
+	}
+	change, err := h.opts.Leases.Renew(id)
+	e.mu.Unlock()
+	if err != nil {
+		h.report(fmt.Errorf("holder: renewing %s: %w", e.name, err))
+		return
+	}
+	h.mu.Lock()
+	if h.leases[id] == e {
 		if !change.Applied {
-			h.mu.Lock()
-			if h.leases[id] == e {
-				e.ended = true
-			}
-			h.mu.Unlock()
+			e.ended = true
+		} else if change.Lease != nil {
+			e.lasting = lasting(change.Lease.RenewBy, h.opts.Now())
 		}
 	}
+	h.mu.Unlock()
+	if !change.Applied {
+		h.nudge()
+	}
+}
+
+// confirmLasting renews a lease that lives with its bound process once, on
+// the request path, so a lease the service ended meanwhile (a revoked rule,
+// RES-L7) reads ended before the request uses its component. A lease on the
+// clock is left to the renewal passes.
+func (h *Holder) confirmLasting(id string) {
+	h.mu.Lock()
+	e := h.leases[id]
+	check := e != nil && e.lasting && !e.ended
+	h.mu.Unlock()
+	if check {
+		h.renewLease(id)
+	}
+}
+
+// lasting reports whether renewBy is LastingAfter or further from now.
+func lasting(renewBy string, now time.Time) bool {
+	at, err := time.Parse(time.RFC3339Nano, renewBy)
+	return err == nil && at.Sub(now) >= LastingAfter
 }
 
 // sweep checks each component whose lock is free. A component in the middle
@@ -1188,7 +1445,7 @@ func (h *Holder) check(name string, s *slot) {
 	}
 	if h.opts.Now().Sub(r.last) >= h.idleFor(name) {
 		if h.active(name, s) {
-			r.last = h.opts.Now()
+			h.used(name, r)
 		} else {
 			h.unloadLocked(name, s, "idle")
 		}
@@ -1282,7 +1539,7 @@ func (h *Holder) Yield(request res.YieldRequest) (res.YieldAnswer, string) {
 		}
 		s.mu.Unlock()
 		if !time.Now().Before(deadline) {
-			return res.YieldAnswerRefused, busyReason
+			return res.YieldAnswerRefused, reasonBusyRequest
 		}
 		select {
 		case <-h.closed:
@@ -1304,21 +1561,43 @@ func (h *Holder) Run(ctx context.Context) {
 	group.Wait()
 }
 
-// keep renews every lease each Renew interval and starts one sweep at a
-// time beside it, so a slow stop in a sweep never delays a renewal.
+// keep renews every lease that lives on the clock and starts one sweep at
+// a time beside it, so a slow stop in a sweep never delays a renewal. A pass
+// runs when one is due and when a component exits or a lease ends (wake). A
+// new lease or a new resident only re-arms the timer (rearm). With nothing
+// due it waits without a timer: a lease that lives with its bound process
+// and a component that signals its own exit need no clock.
 func (h *Holder) keep(ctx context.Context) {
-	ticker := time.NewTicker(h.opts.Renew)
-	defer ticker.Stop()
+	timer := time.NewTimer(h.opts.Renew)
+	defer timer.Stop()
+	stopTimer := func() {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+	}
 	var sweeps sync.WaitGroup
 	defer sweeps.Wait()
+	last := time.Now()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-h.closed:
 			return
-		case <-ticker.C:
+		case <-h.rearm:
+			stopTimer()
+			if wait, ok := h.next(last); ok {
+				timer.Reset(wait)
+			}
+			continue
+		case <-timer.C:
+		case <-h.wake:
+			stopTimer()
 		}
+		last = time.Now()
 		h.renew()
 		if h.sweeping.CompareAndSwap(false, true) {
 			sweeps.Add(1)
@@ -1329,9 +1608,68 @@ func (h *Holder) keep(ctx context.Context) {
 				h.retryUnused()
 			}()
 		}
+		if wait, ok := h.next(last); ok {
+			timer.Reset(wait)
+		}
 	}
 }
+
+// next is how long after now keep waits for its next pass, given the last
+// pass at last, and false when nothing is due on a clock. A lease on the
+// clock, a grant whose release waits for a retry and a resident that does
+// not signal its own exit are due one Renew after the last pass, and so is
+// an ended lease whose component has not unloaded yet. A resident
+// is due at the end of its idle time, never sooner than one Renew from now,
+// so an idle unload lands within one Renew of its time.
+func (h *Holder) next(last time.Time) (time.Duration, bool) {
+	h.mu.Lock()
+	clock := len(h.unused) > 0
+	for _, e := range h.leases {
+		// An ended lease whose component is still resident, because a
+		// request held it, is swept again one Renew on.
+		if !e.gone && (e.ended || !e.lasting) {
+			clock = true
+		}
+	}
+	loaded := make(map[string]time.Time, len(h.loaded))
+	for name, facts := range h.loaded {
+		loaded[name] = facts.last
+	}
+	h.mu.Unlock()
+	renewal := max(time.Until(last.Add(h.opts.Renew)), 0)
+	if clock {
+		return renewal, true
+	}
+	var due time.Duration
+	found := false
+	now := h.opts.Now()
+	for name, used := range loaded {
+		s := h.get(name)
+		if o := s.startedOwned(); o != nil {
+			if _, ok := o.(Exiter); !ok {
+				return renewal, true
+			}
+		}
+		if d := used.Add(h.idleFor(name)).Sub(now); !found || d < due {
+			due, found = d, true
+		}
+	}
+	return max(due, h.opts.Renew), found
+}
+
+// observe follows the yield requests addressed to this provider. Each
+// Observe parks on a service that offers parked waits, so an idle holder
+// makes no call until a request arrives; Close ends the wait.
 func (h *Holder) observe(ctx context.Context) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-h.closed:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	cursor := ""
 	for {
 		select {
@@ -1341,7 +1679,7 @@ func (h *Holder) observe(ctx context.Context) {
 			return
 		default:
 		}
-		page, err := h.opts.Leases.Observe(ctx, cursor, 25*time.Second)
+		page, err := h.opts.Leases.Observe(ctx, cursor, res.ObserveWait)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -1374,6 +1712,11 @@ func (h *Holder) observe(ctx context.Context) {
 		// component's request to end delays no other component's answer.
 		for _, request := range page.Requests {
 			go func(request res.YieldRequest) {
+				// A request for a lease that lives with its process may be
+				// the service's notice that it revoked the lease (RES-L7).
+				// Confirming reads the lease ended and wakes the sweep, so the
+				// component unloads at once even while a request holds it.
+				h.confirmLasting(request.Lease)
 				answer, reason := h.Yield(request)
 				if _, err := h.opts.Leases.Answer(ctx, request.ID, answer, reason); err != nil {
 					h.report(fmt.Errorf("holder: answering %s: %w", request.ID, err))

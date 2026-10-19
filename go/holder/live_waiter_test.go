@@ -26,7 +26,7 @@ func TestDetachedLoadLiveWaiterStanding(t *testing.T) {
 			loaded := make(chan error, 1)
 			go func() {
 				loaded <- h.EnsureWithWaiter(context.Background(), "m", func() (Component, error) {
-					return Component{Amount: 4096, Start: func() (Owned, error) { return o, nil }}, nil
+					return Component{Amount: 4096, Start: func(context.Context) (Owned, error) { return o, nil }}, nil
 				}, live.Load)
 			}()
 			<-o.readying
@@ -49,7 +49,7 @@ func TestDetachedLoadLiveWaiterStanding(t *testing.T) {
 			if mode == "unobserved" {
 				select {
 				case <-o.cancelled:
-				case <-time.After(time.Second):
+				case <-time.After(eventWait(t)):
 					t.Fatal("unobserved load did not yield")
 				}
 				if err := <-loaded; !errors.Is(err, ErrSpeculativeCancelled) {
@@ -91,7 +91,7 @@ func TestDetachedLoadQueuedLiveWaiterProtectsSpeculativeLoad(t *testing.T) {
 	loaded := make(chan error, 1)
 	go func() {
 		loaded <- h.EnsureSpeculative(context.Background(), "m", func() (Component, error) {
-			return Component{Amount: 4096, Start: func() (Owned, error) { return o, nil }}, nil
+			return Component{Amount: 4096, Start: func(context.Context) (Owned, error) { return o, nil }}, nil
 		})
 	}()
 	<-o.readying
@@ -100,7 +100,7 @@ func TestDetachedLoadQueuedLiveWaiterProtectsSpeculativeLoad(t *testing.T) {
 		joined <- h.EnsureWithWaiter(context.Background(), "m", prepare(&testOwned{alive: true, stop: true}), func() bool { return true })
 	}()
 	s := h.get("m")
-	for deadline := time.Now().Add(time.Second); ; {
+	for deadline := time.Now().Add(eventWait(t)); ; {
 		s.startedMu.Lock()
 		registered := len(s.liveWaiters) > 0
 		s.startedMu.Unlock()

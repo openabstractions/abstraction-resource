@@ -150,17 +150,17 @@ func (o *gatedOwned) Stop() bool  { o.mu.Lock(); defer o.mu.Unlock(); o.stopped 
 
 func ownedBy(o Owned) func() (Component, error) {
 	return func() (Component, error) {
-		return Component{Amount: 4096, Start: func() (Owned, error) { return o, nil }}, nil
+		return Component{Amount: 4096, Start: func(context.Context) (Owned, error) { return o, nil }}, nil
 	}
 }
 
-func within(t *testing.T, what string, d time.Duration, fn func()) {
+func within(t *testing.T, what string, fn func()) {
 	t.Helper()
 	done := make(chan struct{})
 	go func() { fn(); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(d):
+	case <-time.After(eventWait(t)):
 		t.Fatalf("%s waited for a component lock", what)
 	}
 }
@@ -189,7 +189,7 @@ func TestSlowReadinessKeepsEveryLeaseRenewed(t *testing.T) {
 	defer func() { opened(); cancel(); <-ran }()
 	ensured := make(chan error, 1)
 	go func() { ensured <- h.Ensure(context.Background(), "video", ownedBy(video)) }()
-	for deadline := time.Now().Add(time.Second); h.get("video").startedOwned() == nil; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(eventWait(t)); h.get("video").startedOwned() == nil; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the video load did not start")
 		}
@@ -235,14 +235,14 @@ func TestSweepSkipsAComponentInTheMiddleOfEnsure(t *testing.T) {
 	video := &gatedOwned{gate: make(chan struct{})}
 	ensured := make(chan error, 1)
 	go func() { ensured <- h.Ensure(context.Background(), "video", ownedBy(video)) }()
-	for deadline := time.Now().Add(time.Second); h.get("video").startedOwned() == nil; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(eventWait(t)); h.get("video").startedOwned() == nil; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the video load did not start")
 		}
 	}
 	advance(2 * time.Minute)
-	within(t, "sweep", time.Second, h.sweep)
-	within(t, "renew", time.Second, h.renew)
+	within(t, "sweep", h.sweep)
+	within(t, "renew", h.renew)
 	if !video.Alive() {
 		t.Fatal("a component in the middle of Ensure was idled")
 	}
@@ -276,9 +276,9 @@ func TestRefusedRenewalUnloadsOnceTheComponentIsFree(t *testing.T) {
 	leases.mu.Unlock()
 	s := h.get("video")
 	s.mu.Lock() // a load, yield or unload of this component is under way
-	within(t, "renew", time.Second, h.renew)
-	within(t, "renew", time.Second, h.renew)
-	within(t, "sweep", time.Second, h.sweep)
+	within(t, "renew", h.renew)
+	within(t, "renew", h.renew)
+	within(t, "sweep", h.sweep)
 	if renews, releases := leases.count(lease); renews != 1 || releases != 0 || !video.Alive() {
 		t.Fatalf("while busy: renews %d releases %d alive %v", renews, releases, video.Alive())
 	}

@@ -20,16 +20,19 @@ yield, and returns the typed outcome plus every holder the service asked
 records the bound caller's answer, confirmed against the instrument before the
 asker is told (RES-L3).
 
-Both clients default to `ABSTRACTION_RESOURCE_ENDPOINT`, or the one endpoint the
-Go client names `resource-table-v1`: table and leases are the same running
-service, distinguished by the frame's service name rather than the endpoint.
+Both clients take the endpoint the facade resolves or one their caller
+supplies: table and leases are the same running service, distinguished by the
+frame's service name rather than the endpoint. Each call returns the generated
+result, such as `LeaseChangeResult`; the caller reads its `outcome`, and only
+`ok` carries data.
 `TableClient(endpoint)` and `LeasesClient(endpoint)` use a fresh five-second
 budget per call. The constructor accepting `ipc::Deadline` retains a caller
 budget, and `with_cancellation(token)`/`with_server_expectation(server)` retain
 shared cancellation and server identity, matching `abstraction::rights::Client`.
 
-For resolution use optional `abstraction_facade_resource`, target
-`abstraction::facade_resource`, header `abstraction/facade/resource.hpp`.
+For resolution use `abstraction::facade_client` (or the optional
+`abstraction_facade_resource` package, target `abstraction::facade_resource`)
+and header `abstraction/facade/client.hpp`. Its generated
 `resolve_resource_table`/`resolve_resource_leases` bind these two clients
 through the shared resolver.
 

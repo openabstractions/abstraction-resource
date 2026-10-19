@@ -2,6 +2,7 @@ package gpufault
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,89 +10,124 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func holdQuarantineWithoutDeleteShare(t *testing.T, path string) func() {
+func holdQuarantine(t *testing.T, path string, access, share uint32) *os.File {
 	t.Helper()
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	handle, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE,
-		nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	handle, err := windows.CreateFile(name, access, share, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	closeReader := func() {
-		if handle != windows.InvalidHandle {
-			if err := windows.CloseHandle(handle); err != nil {
-				t.Fatal(err)
-			}
-			handle = windows.InvalidHandle
+	file := os.NewFile(uintptr(handle), path)
+	t.Cleanup(func() {
+		if err := file.Close(); err != nil {
+			t.Error(err)
 		}
-	}
-	t.Cleanup(closeReader)
-	return closeReader
+	})
+	return file
 }
 
-func TestQuarantineRenameAfterReaderRelease(t *testing.T) {
-	dir := t.TempDir()
-	target := filepath.Join(dir, "gpu-quarantine.json")
-	staged := filepath.Join(dir, "staged")
-	for name, data := range map[string]string{target: "prior", staged: "replacement"} {
-		if err := os.WriteFile(name, []byte(data), 0o600); err != nil {
-			t.Fatal(err)
-		}
+func TestQuarantineCASReplaceWhileReaderSharesDelete(t *testing.T) {
+	path := filepath.Join(t.TempDir(), QuarantineFile)
+	var reports []error
+	guard, err := New(Options{State: path, OnError: func(err error) { reports = append(reports, err) }})
+	if err != nil {
+		t.Fatal(err)
 	}
-	release := holdQuarantineWithoutDeleteShare(t, target)
-	attempts := 0
-	err := retryQuarantineRename(func() error {
-		attempts++
-		err := os.Rename(staged, target)
-		if attempts <= 3 {
-			if !quarantineRenameDenied(err) {
-				t.Fatalf("held destination attempt %d: %v", attempts, err)
-			}
-			if attempts == 3 {
-				release()
-			}
-		}
-		return err
-	})
-	if err != nil || attempts < 4 || attempts > 5 {
-		t.Fatalf("replacement after reader release: %d attempts, %v", attempts, err)
+	fp := Fingerprint{Model: "fixture", Engine: "fixture", Shape: "1"}
+	guard.Failed(fp)
+	prior, err := os.ReadFile(path)
+	if err != nil || len(reports) != 0 {
+		t.Fatalf("seed did not persist: %v, %v", err, reports)
 	}
-	if got, err := os.ReadFile(target); err != nil || string(got) != "replacement" {
-		t.Fatalf("replacement readback: %q, %v", got, err)
+	held := holdQuarantine(t, path, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_DELETE)
+	if got := guard.Failed(fp); got.Strikes != 2 || len(reports) != 0 {
+		t.Fatalf("replacement while scanner held the prior record: %+v, %v", got, reports)
 	}
-	if leaves, err := os.ReadDir(dir); err != nil || len(leaves) != 1 || leaves[0].Name() != "gpu-quarantine.json" {
-		t.Fatalf("replacement left temporary state: %v, %v", leaves, err)
+	old := make([]byte, len(prior))
+	if _, err := held.ReadAt(old, 0); err != nil || !bytes.Equal(old, prior) {
+		t.Fatalf("replacement changed the held generation: %q, %v", old, err)
+	}
+	opened, err := New(Options{State: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entries := opened.Quarantined(); len(entries) != 1 || entries[0].Key != fp.Key() || entries[0].Strikes != 2 {
+		t.Fatalf("restart did not read the new record: %+v", entries)
 	}
 }
 
 func TestQuarantineSaveReportsPersistentSharingDenial(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "gpu-quarantine.json")
+	path := filepath.Join(dir, QuarantineFile)
 	var reports []error
-	g, err := New(Options{State: path, OnError: func(err error) { reports = append(reports, err) }})
+	guard, err := New(Options{State: path, OnError: func(err error) { reports = append(reports, err) }})
 	if err != nil {
 		t.Fatal(err)
 	}
 	fp := Fingerprint{Model: "fixture", Engine: "fixture", Shape: "1"}
-	g.Failed(fp)
+	guard.Failed(fp)
 	prior, err := os.ReadFile(path)
 	if err != nil || len(reports) != 0 {
 		t.Fatalf("seed did not persist: %v, %v", err, reports)
 	}
-	holdQuarantineWithoutDeleteShare(t, path)
-	if got := g.Failed(fp); got.Strikes != 2 {
+	holdQuarantine(t, path, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
+	if got := guard.Failed(fp); got.Strikes != 2 {
 		t.Fatalf("in-memory quarantine changed semantics: %+v", got)
 	}
-	if len(reports) != 1 || !quarantineRenameDenied(reports[0]) {
+	if len(reports) != 1 || !(errors.Is(reports[0], windows.ERROR_SHARING_VIOLATION) || errors.Is(reports[0], windows.ERROR_ACCESS_DENIED)) {
 		t.Fatalf("expected a single reported refusal: %v", reports)
+	}
+	if entries := guard.Quarantined(); len(entries) != 1 || entries[0].Strikes != 2 {
+		t.Fatalf("unchanged disk content discarded the newer strikes: %+v", entries)
 	}
 	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, prior) {
 		t.Fatalf("denied replacement changed durable state: %q, %v", got, err)
 	}
-	if leaves, err := os.ReadDir(dir); err != nil || len(leaves) != 1 || leaves[0].Name() != "gpu-quarantine.json" {
+	if leaves, err := os.ReadDir(dir); err != nil || len(leaves) != 2 || leaves[0].Name() != QuarantineFile || leaves[1].Name() != QuarantineFile+".lock" {
 		t.Fatalf("denied replacement left temporary state: %v, %v", leaves, err)
+	}
+}
+
+func TestQuarantineReadAndRefreshShareDelete(t *testing.T) {
+	path := filepath.Join(t.TempDir(), QuarantineFile)
+	writer, err := New(Options{State: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp := Fingerprint{Model: "fixture", Engine: "fixture", Shape: "1"}
+	writer.Failed(fp)
+	var opened *Guard
+	for _, test := range []struct {
+		name string
+		want int
+	}{{"initial", 1}, {"refresh", 2}} {
+		t.Run(test.name, func(t *testing.T) {
+			holdQuarantine(t, path, windows.GENERIC_READ|windows.DELETE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE)
+			plain, err := os.Open(path)
+			if plain != nil {
+				plain.Close()
+			}
+			if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+				t.Fatalf("the old read open did not distinguish the fixture: %v", err)
+			}
+			if opened == nil {
+				opened, err = New(Options{State: path})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if entry := opened.quarantine[fp.Key()]; entry == nil || entry.Strikes != 1 {
+					t.Fatalf("initial CAS read did not return the held record: %+v", entry)
+				}
+			}
+			if entries := opened.Quarantined(); len(entries) != 1 || entries[0].Key != fp.Key() || entries[0].Strikes != test.want {
+				t.Fatalf("want strike %d on the persisted entry, got %+v", test.want, entries)
+			}
+		})
+		if test.want == 1 {
+			writer.Failed(fp)
+		}
 	}
 }

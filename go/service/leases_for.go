@@ -10,6 +10,7 @@ import (
 )
 
 func (b *Book) acquireFor(ctx context.Context, who, controller Subject, process identity.Process, resource string, amount, waitMs int64) wire.AcquireResult {
+	// Every decision in this acquire is for the original owner's subject.
 	result := b.acquire(ctx, who, resource, amount, waitMs, func() error {
 		if b.standing == nil {
 			return ErrPolicyUnavailable
@@ -66,8 +67,12 @@ func (r *leaseReceiver) AcquireFor(subject rights.Subject, resource string, amou
 	if err := r.recheck(); err != nil {
 		return wire.AcquireResult{}, err
 	}
+	who := Subject{Program: subject.Program, Account: subject.Account}
+	if !r.waiting.take(recordCall, who) {
+		return wire.AcquireResult{Outcome: wire.AcquireOutcomeUnavailable, Asked: []wire.YieldRecord{}}, nil
+	}
 	ctx := r.call.WaitContext()
-	return r.book.acquireFor(ctx, Subject{Program: subject.Program, Account: subject.Account}, caller, process, resource, amount, waitMs), nil
+	return r.book.acquireFor(ctx, who, caller, process, resource, amount, waitMs), nil
 }
 
 func (r *leaseReceiver) maintenanceSubject(who Subject, peer *identity.Peer, lease string) Subject {

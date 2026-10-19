@@ -20,7 +20,7 @@
 <p>Handler error codes, declared by <code>resource_error_codes</code>: <code>internal</code>, <code>invalid_request</code>, <code>caller_refused</code>, <code>unknown_resource</code>, <code>policy_unavailable</code>, <code>forbidden</code>. Generated bindings name each as a ServiceErrorCode member beside the dispatcher's own codes.</p>
 <p>Multiple services share this namespace. Generated ServiceName (Go) and service_name (C++/Python) validate the request envelope and version before returning its service identity for routing. Go ServiceMethod returns the service and method routing pair through the same strict decoder, exposing no arguments. The selected generated dispatcher validates the method and typed arguments; these selectors do not authorize callers or establish a handler outcome.</p>
 <p>Frames carry version, service, method and typed arguments. Transport owns framing, associated exchanges, deadlines and connections. Unknown version/service/method and malformed arguments are rejected before invoking a handler. One-way WriteFrame success means local submission, not remote acceptance or persistence.</p>
-<p>Request-response methods use ExchangeFrame. Replies carry version, service, method, ok and payload; success payload contains typed value (or an empty object for void). Error payload contains nonempty code and message, which may be empty. ServiceError preserves unknown codes. Unexpected handler failures become handler_error without private details; invalid results become invalid_result. Clients validate reply identity and result before exposing it. A malformed frame or transport failure remains a local error; the transport must associate each response with its exchange. C++ dispatchers are pure protocol bindings, not listening servers.</p>
+<p>Request-response methods use ExchangeFrame. Replies carry version, service, method, ok and payload; success payload contains typed value (or an empty object for void). Error payload contains nonempty code and message, which may be empty. ServiceError preserves unknown codes. Unexpected handler failures become internal without private details; invalid results become invalid_result. Clients validate reply identity and result before exposing it. A malformed frame or transport failure remains a local error; the transport must associate each response with its exchange. C++ dispatchers are pure protocol bindings, not listening servers.</p>
 <p>The resources this machine&#39;s instrument and adapters can report.</p>
 <h3><code>Resources</code></h3><p><code>request-response</code> <code>ResourcesResult</code> · readonly <span class="tag">[DEF-S3]</span></p><ul>
 </ul>
@@ -37,7 +37,7 @@
 <p>Handler error codes, declared by <code>resource_error_codes</code>: <code>internal</code>, <code>invalid_request</code>, <code>caller_refused</code>, <code>unknown_resource</code>, <code>policy_unavailable</code>, <code>forbidden</code>. Generated bindings name each as a ServiceErrorCode member beside the dispatcher's own codes.</p>
 <p>Multiple services share this namespace. Generated ServiceName (Go) and service_name (C++/Python) validate the request envelope and version before returning its service identity for routing. Go ServiceMethod returns the service and method routing pair through the same strict decoder, exposing no arguments. The selected generated dispatcher validates the method and typed arguments; these selectors do not authorize callers or establish a handler outcome.</p>
 <p>Frames carry version, service, method and typed arguments. Transport owns framing, associated exchanges, deadlines and connections. Unknown version/service/method and malformed arguments are rejected before invoking a handler. One-way WriteFrame success means local submission, not remote acceptance or persistence.</p>
-<p>Request-response methods use ExchangeFrame. Replies carry version, service, method, ok and payload; success payload contains typed value (or an empty object for void). Error payload contains nonempty code and message, which may be empty. ServiceError preserves unknown codes. Unexpected handler failures become handler_error without private details; invalid results become invalid_result. Clients validate reply identity and result before exposing it. A malformed frame or transport failure remains a local error; the transport must associate each response with its exchange. C++ dispatchers are pure protocol bindings, not listening servers.</p>
+<p>Request-response methods use ExchangeFrame. Replies carry version, service, method, ok and payload; success payload contains typed value (or an empty object for void). Error payload contains nonempty code and message, which may be empty. ServiceError preserves unknown codes. Unexpected handler failures become internal without private details; invalid results become invalid_result. Clients validate reply identity and result before exposing it. A malformed frame or transport failure remains a local error; the transport must associate each response with its exchange. C++ dispatchers are pure protocol bindings, not listening servers.</p>
 <p>Acquire under the original authenticated job owner&#39;s existing rule. Only an explicitly designated native enforcer of the receiving account may assert subject; this record supplies no proof or authority. The service decides abstraction.resource/hold for that subject, records the lease under it, and permits the acquiring designated process to maintain it through Renew and Release. Ordinary callers, cross-account assertions and invalid native program subjects are refused. Existing Acquire remains bound to its direct caller.</p>
 <h3><code>AcquireFor</code></h3><p><code>request-response</code> <code>AcquireResult</code> · no idempotency or replay guarantee <span class="tag">[DEF-S3]</span></p><ul>
 <li>Argument 1: <code>rights.Subject</code> <code>subject</code> (required, including zero/false/empty)</li>
@@ -53,6 +53,20 @@
 <li>Argument 3: <code>i64</code> <code>wait_ms</code> (required, including zero/false/empty)</li>
 </ul>
 <p>Service result postcondition: <code>lease</code> is present exactly when <code>outcome</code> is <code>acquired</code>. Clients validate before return; dispatchers validate before reply. Standalone record codecs remain structural.</p>
+<p>Acquire under a caller-chosen request key, so ObservePending can follow the wait. Semantics and order are Acquire&#39;s. request is 16..128 characters from A-Z a-z 0-9 _ -, scoped to the bound caller; one pending request per key, and a duplicate answers invalid before the rights decision. The key grants nothing.</p>
+<h3><code>AcquireRequest</code></h3><p><code>request-response</code> <code>AcquireResult</code> · no idempotency or replay guarantee</p><ul>
+<li>Argument 1: <code>string</code> <code>request</code> (required; length 16..128 UTF-8 bytes; pattern request_key; refusal <code>bad_value</code>, including zero/false/empty)</li>
+<li>Argument 2: <code>string</code> <code>resource</code> (required; length 1..1024 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
+<li>Argument 3: <code>i64</code> <code>amount</code> (required; range 0..9223372036854775807; refusal <code>bad_value</code>, including zero/false/empty)</li>
+<li>Argument 4: <code>i64</code> <code>wait_ms</code> (required; range 0..120000; refusal <code>bad_value</code>, including zero/false/empty)</li>
+</ul>
+<p>Service result postcondition: <code>lease</code> is present exactly when <code>outcome</code> is <code>acquired</code>. Clients validate before return; dispatchers validate before reply. Standalone record codecs remain structural.</p>
+<p>The bound caller&#39;s own pending AcquireRequest. Revision 0 answers at once. With a later revision, a key that has not begun reads as unchanged until the caller&#39;s own AcquireRequest under it begins. Otherwise the call answers when the request&#39;s word or revision differs from revision, or when wait_ms ends with the unchanged reading. Event-driven: the book&#39;s own word changes wake it, with no polling interval.</p>
+<h3><code>ObservePending</code></h3><p><code>request-response</code> <code>PendingAcquire</code> · readonly</p><ul>
+<li>Argument 1: <code>string</code> <code>request</code> (required; length 16..128 UTF-8 bytes; pattern request_key; refusal <code>bad_value</code>, including zero/false/empty)</li>
+<li>Argument 2: <code>i64</code> <code>revision</code> (required; range 0..9223372036854775807; refusal <code>bad_value</code>, including zero/false/empty)</li>
+<li>Argument 3: <code>i64</code> <code>wait_ms</code> (required; range 0..30000; refusal <code>bad_value</code>, including zero/false/empty)</li>
+</ul>
 <p>Reserve amount bytes for the bound caller only from what is free now, asking nobody: a request that can take nothing from another holder, such as speculative work (RES-L6). Order: the rights decision for abstraction.resource/hold on resource (not_permitted, or unavailable when the decision point cannot answer), then the table (insufficient when the pool is known and amount exceeds it), then one grant decision under the book&#39;s lock: acquired when amount fits what is free, or when the resource has no pool and nothing holds it, otherwise held. asked is always empty: no yield request is ever sent.</p>
 <h3><code>AcquireFree</code></h3><p><code>request-response</code> <code>AcquireFreeResult</code></p><ul>
 <li>Argument 1: <code>string</code> <code>resource</code> (required, including zero/false/empty)</li>
@@ -82,7 +96,7 @@
 <li>Argument 3: <code>string</code> <code>reason</code> (required, including zero/false/empty)</li>
 </ul>
 <p>Service result postcondition: <code>answer</code> is present exactly when <code>outcome</code> is <code>ok</code>. Clients validate before return; dispatchers validate before reply. Standalone record codecs remain structural.</p>
-<p>Associate the bound caller&#39;s own lease with one directly spawned process when its process start identity, parent relation and account can be verified. A failed or unsupported verification returns unverifiable and keeps conservative reservation accounting. One process may bind to one live lease.</p>
+<p>Associate the bound caller&#39;s own lease with one directly spawned process when its process start identity, parent relation and account can be verified. A failed or unsupported verification returns unverifiable and keeps conservative reservation accounting. One process may bind to one live lease. The caller&#39;s own PID binds the lease to the caller&#39;s process instead: it lives as long as that process and credits no usage, and one caller may bind each lease it holds.</p>
 <h3><code>BindProcess</code></h3><p><code>request-response</code> <code>ProcessBindResult</code></p><ul>
 <li>Argument 1: <code>string</code> <code>lease</code> (required, including zero/false/empty)</li>
 <li>Argument 2: <code>i64</code> <code>pid</code> (required, including zero/false/empty)</li>
@@ -93,6 +107,22 @@
 <li>Argument 2: <code>string</code> <code>text</code> (required; length ..200 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
 </ul>
 <p>Service result postcondition: <code>change</code> is present exactly when <code>outcome</code> is <code>ok</code>. Clients validate before return; dispatchers validate before reply. Standalone record codecs remain structural.</p>
+<p>Record that borrower_lease, a lease held by borrower_program as rights names it, uses memory the bound caller&#39;s own lease holding holds (RES-L11).</p>
+<h3><code>AddBorrower</code></h3><p><code>request-response</code> <code>GroupChangeResult</code> · idempotent</p><ul>
+<li>Argument 1: <code>string</code> <code>holding</code> (required; length 1..128 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
+<li>Argument 2: <code>string</code> <code>borrower_lease</code> (required; length 1..128 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
+<li>Argument 3: <code>string</code> <code>borrower_program</code> (required; length 1..1024 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
+</ul>
+<p>End that record. A lease that is no group member reads applied.</p>
+<h3><code>RemoveBorrower</code></h3><p><code>request-response</code> <code>GroupChangeResult</code> · idempotent</p><ul>
+<li>Argument 1: <code>string</code> <code>holding</code> (required; length 1..128 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
+<li>Argument 2: <code>string</code> <code>borrower_lease</code> (required; length 1..128 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
+</ul>
+<p>Ask every borrower of the caller&#39;s holding to yield its lease (RES-L3), with reason in the record.</p>
+<h3><code>YieldBorrowers</code></h3><p><code>request-response</code> <code>GroupChangeResult</code> · no idempotency or replay guarantee</p><ul>
+<li>Argument 1: <code>string</code> <code>holding</code> (required; length 1..128 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
+<li>Argument 2: <code>string</code> <code>reason</code> (required; length 1..200 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
+</ul>
 <h2 id="encoding">Encoding <span class="tag">[DEF-E1]</span></h2>
 <div class="wrap"><table>
 <thead><tr><th>setting</th><th>value</th><th>rule</th></tr></thead>
@@ -110,7 +140,7 @@
 <div class="wrap"><table>
 <thead><tr><th>kind</th><th>types</th></tr></thead>
 <tbody>
-<tr><td>built in</td><td><code>AcquireFreeOutcome</code> <code>AcquireOutcome</code> <code>Evidence</code> <code>ProcessBindOutcome</code> <code>ResourceCallOutcome</code> <code>bool</code> <code>i64</code> <code>string</code></td></tr>
+<tr><td>built in</td><td><code>AcquireFreeOutcome</code> <code>AcquireOutcome</code> <code>Evidence</code> <code>GroupChangeOutcome</code> <code>PendingOutcome</code> <code>ProcessBindOutcome</code> <code>ResourceCallOutcome</code> <code>bool</code> <code>i64</code> <code>string</code></td></tr>
 <tr><td>declared below</td><td><code>AnswerResult</code> <code>Lease</code> <code>LeaseChange</code> <code>ResourceList</code> <code>ResourceState</code> <code>YieldPage</code></td></tr>
 <tr><td>container <span class="tag">[DEF-T3]</span></td><td><code>list&lt;string&gt;</code></td></tr>
 <tr><td>repeated record <span class="tag">[DEF-A9]</span></td><td><code>list&lt;Holder&gt;</code> <code>list&lt;YieldRecord&gt;</code> <code>list&lt;YieldRequest&gt;</code></td></tr>
@@ -204,6 +234,15 @@
 <tr><td>2</td><td><code>lease</code></td><td><code>Lease</code></td><td>optional · omitted when absent</td><td>—</td></tr>
 <tr><td>3</td><td><code>asked</code></td><td><code>list&lt;YieldRecord&gt;</code></td><td>required</td><td>—</td></tr>
 </tbody></table></div>
+<h3 id="struct-PendingAcquire"><code>PendingAcquire</code></h3>
+<p class="meta">unknown fields <code>refuse</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>field</th><th>type</th><th>presence</th><th>named elsewhere</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>outcome</code></td><td><code>PendingOutcome</code></td><td>required</td><td>—</td></tr>
+<tr><td>2</td><td><code>word</code></td><td><code>string</code></td><td>required; length ..128 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>3</td><td><code>revision</code></td><td><code>i64</code></td><td>required; range 0..9223372036854775807; refusal <code>bad_value</code></td><td>—</td></tr>
+</tbody></table></div>
 <h3 id="struct-AcquireFreeResult"><code>AcquireFreeResult</code></h3>
 <p class="meta">unknown fields <code>refuse</code></p>
 <div class="wrap"><table>
@@ -279,6 +318,14 @@
 <tbody>
 <tr><td>1</td><td><code>outcome</code></td><td><code>ProcessBindOutcome</code></td><td>required</td><td>—</td></tr>
 </tbody></table></div>
+<h3 id="struct-GroupChangeResult"><code>GroupChangeResult</code></h3>
+<p class="meta">unknown fields <code>refuse</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>field</th><th>type</th><th>presence</th><th>named elsewhere</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>outcome</code></td><td><code>GroupChangeOutcome</code></td><td>required</td><td>—</td></tr>
+<tr><td>2</td><td><code>borrowers</code></td><td><code>i64</code></td><td>required; range 0..16; refusal <code>bad_value</code></td><td>—</td></tr>
+</tbody></table></div>
 <h2 id="enums">Enumerations <span class="tag">[DEF-T5]</span></h2>
 <p>Enum fields carry JSON strings containing exact member wire spellings, never numeric IDs. Unknown names are preserved with grant and refused as bad_enum with refuse on read and write. Optional absent fields preserve presence separately from an empty string.</p>
 <p class="meta">An enumeration is a closed vocabulary of wire names, and each one says on its own what a reader does with a member it has never heard of <span class="tag">[DEF-A5]</span>.</p>
@@ -314,6 +361,17 @@
 <tr><td>6</td><td><code>invalid</code></td><td><code>invalid</code></td></tr>
 <tr><td>7</td><td><code>forbidden</code></td><td><code>forbidden</code></td></tr>
 </tbody></table></div>
+<h3 id="enum-PendingOutcome"><code>PendingOutcome</code></h3>
+<p class="meta">a member this reader does not know is <code>refuse</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>member</th><th>wire</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>waiting</code></td><td><code>waiting</code></td></tr>
+<tr><td>2</td><td><code>none</code></td><td><code>none</code></td></tr>
+<tr><td>3</td><td><code>invalid</code></td><td><code>invalid</code></td></tr>
+<tr><td>4</td><td><code>forbidden</code></td><td><code>forbidden</code></td></tr>
+<tr><td>5</td><td><code>unavailable</code></td><td><code>unavailable</code></td></tr>
+</tbody></table></div>
 <h3 id="enum-AcquireFreeOutcome"><code>AcquireFreeOutcome</code></h3>
 <p class="meta">a member this reader does not know is <code>refuse</code></p>
 <div class="wrap"><table>
@@ -346,6 +404,20 @@
 <tr><td>4</td><td><code>invalid</code></td><td><code>invalid</code></td></tr>
 <tr><td>5</td><td><code>forbidden</code></td><td><code>forbidden</code></td></tr>
 <tr><td>6</td><td><code>unavailable</code></td><td><code>unavailable</code></td></tr>
+</tbody></table></div>
+<h3 id="enum-GroupChangeOutcome"><code>GroupChangeOutcome</code></h3>
+<p class="meta">a member this reader does not know is <code>refuse</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>member</th><th>wire</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>applied</code></td><td><code>applied</code></td></tr>
+<tr><td>2</td><td><code>unknown_lease</code></td><td><code>unknown_lease</code></td></tr>
+<tr><td>3</td><td><code>not_permitted</code></td><td><code>not_permitted</code></td></tr>
+<tr><td>4</td><td><code>other_pool</code></td><td><code>other_pool</code></td></tr>
+<tr><td>5</td><td><code>full</code></td><td><code>full</code></td></tr>
+<tr><td>6</td><td><code>invalid</code></td><td><code>invalid</code></td></tr>
+<tr><td>7</td><td><code>unavailable</code></td><td><code>unavailable</code></td></tr>
+<tr><td>8</td><td><code>forbidden</code></td><td><code>forbidden</code></td></tr>
 </tbody></table></div>
 <h2 id="constants">Constants <span class="tag">[DEF-A6]</span></h2>
 <div class="wrap"><table>

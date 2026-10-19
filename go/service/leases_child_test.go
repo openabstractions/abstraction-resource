@@ -47,7 +47,7 @@ func childBook(t *testing.T, grant int64, child func(int, string) (int64, error)
 	if result.Outcome != wire.AcquireOutcomeAcquired {
 		t.Fatalf("modelhost lease: %+v", result)
 	}
-	if got := book.bindProcess(who, parent, result.Lease.ID, 701, func() error { return nil }).Outcome; got != wire.ProcessBindOutcomeBound {
+	if got := book.bindProcess(t.Context(), who, parent, result.Lease.ID, 701, func() error { return nil }).Outcome; got != wire.ProcessBindOutcomeBound {
 		t.Fatalf("bind outcome %s", got)
 	}
 	// The engine's PDH row: its PID, its image, no creation identity.
@@ -76,6 +76,21 @@ func TestHandleMeasuredChildIsChargedOnce(t *testing.T) {
 	result := book.Acquire(context.Background(), picture, boundPeer(), instrument.Card0, 31*gib, 0)
 	if result.Outcome != wire.AcquireOutcomeAcquired || len(result.Asked) != 0 {
 		t.Fatalf("a picture that fits beside chat: %+v", result)
+	}
+}
+
+// A bound engine's PDH row names its lease in Holders (RES-T1): the engine's
+// memory is the lease's occupancy, not foreign memory. On the owner's
+// machine the row read as foreign, so the demo's measurement of the
+// yielding lease read zero.
+func TestHandleMeasuredChildRowNamesItsLease(t *testing.T) {
+	book, _ := childBook(t, 32*gib, func(int, string) (int64, error) { return 29 * gib, nil })
+	state, err := book.table.Holders(instrument.Card0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Holders) != 1 || state.Holders[0].Lease == "" || state.Holders[0].Amount != 30*gib {
+		t.Fatalf("the engine's row: %+v", state.Holders)
 	}
 }
 
@@ -122,9 +137,68 @@ func TestPDHWithoutChildMeasurementBindsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := book.bindProcess(Subject{Program: `C:\oa\modelhostd.exe`, Account: bindAccount},
+	got := book.bindProcess(t.Context(), Subject{Program: `C:\oa\modelhostd.exe`, Account: bindAccount},
 		identity.Process{PID: 700, StartTime: time.Now()}, "lease-1", 701, func() error { return nil })
 	if got.Outcome != wire.ProcessBindOutcomeUnverifiable {
 		t.Fatalf("binding outcome %s", got.Outcome)
+	}
+}
+
+// A holder the table.read decision refuses still reads the row of the child
+// it bound: the book credits that row to the holder's own lease (RES-T1,
+// RES-T4). Modelhost reads it to learn an engine package's need at load
+// (RES-L9). Another program's row stays hidden.
+func TestRefusedHolderReadsItsBoundChildsRow(t *testing.T) {
+	started := time.Now().Add(-time.Minute)
+	who := Subject{Program: self(t), Account: bindAccount}
+	processes := map[int]instrument.ProcessInfo{
+		700: {PID: 700, StartID: "parent-A", BootID: "test-boot", StartTicks: 100, Started: started, Account: bindAccount},
+		701: {PID: 701, ParentPID: 700, StartID: "child-A", BootID: "test-boot", StartTicks: 101, Started: started.Add(time.Second), Account: bindAccount},
+	}
+	in := card(100 * gib)
+	var book *Book
+	table := NewTable(pdhFake{in}, func() []Claim { return book.Claims()() }, time.Nanosecond)
+	book, err := OpenBook(BookOptions{Table: table, Hold: permitGate, Yield: permitYield, Standing: permitStanding,
+		Settle: time.Second, ChildUsage: func(int, string) (int64, error) { return 530 << 20, nil },
+		InspectProcess: func(pid int) (instrument.ProcessInfo, error) {
+			info, ok := processes[pid]
+			if !ok {
+				return instrument.ProcessInfo{}, errors.New("process cannot be inspected")
+			}
+			return info, nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := book.Acquire(context.Background(), who, boundPeer(), instrument.Card0, 88<<20, 0)
+	if result.Outcome != wire.AcquireOutcomeAcquired {
+		t.Fatalf("lease: %+v", result)
+	}
+	lease := result.Lease.ID
+	if got := book.bindProcess(t.Context(), who, identity.Process{PID: 700, StartTime: started}, lease, 701, func() error { return nil }).Outcome; got != wire.ProcessBindOutcomeBound {
+		t.Fatalf("bind outcome %s", got)
+	}
+	in.mu.Lock()
+	in.samples = []instrument.Sample{
+		{PID: 701, Program: `C:\oa\engines\llama-oa-engine.exe`, Account: bindAccount, Amount: 530 << 20},
+		{PID: 900, Program: `C:\other\app.exe`, Account: bindAccount, Amount: 2 * gib},
+	}
+	in.mu.Unlock()
+	c := serve(t, table, func(context.Context, *identity.Peer, string, string) error { return errors.New("no rule") }, book)
+	state, err := c.Holders(instrument.Card0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var verified int64
+	for _, row := range state.Holders {
+		if row.Program == `C:\other\app.exe` {
+			t.Fatalf("a refused holder read another program's row: %+v", row)
+		}
+		if row.Evidence == wire.EvidenceVerified && row.Lease == lease {
+			verified += row.Amount
+		}
+	}
+	if verified != 530<<20 {
+		t.Fatalf("the bound child's row credited to the lease reads %d bytes: %+v", verified, state.Holders)
 	}
 }

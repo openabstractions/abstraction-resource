@@ -7,6 +7,10 @@ import "time"
 
 import "runtime/debug"
 
+import "log/slog"
+
+import "context"
+
 type Raw = string
 
 func escByte(out []byte, c byte) []byte {
@@ -531,6 +535,123 @@ func (v AcquireOutcome) Known() bool {
 	return ok
 }
 
+// PendingOutcome is a closed vocabulary. Its numeric values are private implementation
+// tags; String and ParsePendingOutcome preserve the exact wire words.
+type PendingOutcome uint32
+
+const (
+	PendingOutcomeWaiting     PendingOutcome = 1
+	PendingOutcomeNone        PendingOutcome = 2
+	PendingOutcomeInvalid     PendingOutcome = 3
+	PendingOutcomeForbidden   PendingOutcome = 4
+	PendingOutcomeUnavailable PendingOutcome = 5
+)
+
+// String returns v's exact wire word, or the empty string for an invalid value.
+func (v PendingOutcome) String() string {
+	word, _ := v.WireName()
+	return word
+}
+
+// WireName returns v's exact wire word and whether v names a member.
+func (v PendingOutcome) WireName() (string, bool) {
+	switch v {
+	case PendingOutcomeWaiting:
+		return "waiting", true
+	case PendingOutcomeNone:
+		return "none", true
+	case PendingOutcomeInvalid:
+		return "invalid", true
+	case PendingOutcomeForbidden:
+		return "forbidden", true
+	case PendingOutcomeUnavailable:
+		return "unavailable", true
+	}
+	return "", false
+}
+
+// ParsePendingOutcome returns the member named by an exact wire word.
+func ParsePendingOutcome(word string) (PendingOutcome, bool) {
+	switch word {
+	case "waiting":
+		return PendingOutcomeWaiting, true
+	case "none":
+		return PendingOutcomeNone, true
+	case "invalid":
+		return PendingOutcomeInvalid, true
+	case "forbidden":
+		return PendingOutcomeForbidden, true
+	case "unavailable":
+		return PendingOutcomeUnavailable, true
+	}
+	return PendingOutcome(0), false
+}
+
+// MarshalText preserves the member's exact wire word for standard text users,
+// including JSON object keys. Invalid and zero values are refused.
+func (v PendingOutcome) MarshalText() ([]byte, error) {
+	word, ok := v.WireName()
+	if !ok {
+		return nil, &Refusal{Word: "bad_enum", Offset: 0}
+	}
+	return []byte(word), nil
+}
+
+// UnmarshalText accepts an exact wire word and refuses unknown text.
+func (v *PendingOutcome) UnmarshalText(text []byte) error {
+	word, ok := ParsePendingOutcome(string(text))
+	if !ok {
+		return &Refusal{Word: "bad_enum", Offset: 0}
+	}
+	*v = word
+	return nil
+}
+
+// MarshalJSON keeps closed vocabularies as JSON strings rather than their
+// private numeric implementation tags.
+func (v PendingOutcome) MarshalJSON() ([]byte, error) {
+	word, ok := v.WireName()
+	if !ok {
+		return nil, &Refusal{Word: "bad_enum", Offset: 0}
+	}
+	return esc(nil, word), nil
+}
+
+// UnmarshalJSON accepts only an exact JSON string member. Numbers, null and
+// unknown strings are refused by the same codec rules as generated records.
+func (v *PendingOutcome) UnmarshalJSON(data []byte) error {
+	r := reader{buf: data}
+	r.ws()
+	word, err := r.str()
+	if err != nil {
+		return err
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		return r.refuse("trailing_bytes")
+	}
+	parsed, ok := ParsePendingOutcome(word)
+	if !ok {
+		return r.refuse("bad_enum")
+	}
+	*v = parsed
+	return nil
+}
+
+// PendingOutcomeValues returns every member of PendingOutcome in declaration order, in a new slice.
+func PendingOutcomeValues() []PendingOutcome {
+	return []PendingOutcome{PendingOutcomeWaiting, PendingOutcomeNone, PendingOutcomeInvalid, PendingOutcomeForbidden, PendingOutcomeUnavailable}
+}
+
+// IsKnown reports whether v is a declared member of PendingOutcome.
+func (v PendingOutcome) IsKnown() bool { return v.Known() }
+
+// Known reports whether v is a member of PendingOutcome.
+func (v PendingOutcome) Known() bool {
+	_, ok := v.WireName()
+	return ok
+}
+
 // AcquireFreeOutcome is a closed vocabulary. Its numeric values are private implementation
 // tags; String and ParseAcquireFreeOutcome preserve the exact wire words.
 type AcquireFreeOutcome uint32
@@ -878,6 +999,138 @@ func (v ProcessBindOutcome) IsKnown() bool { return v.Known() }
 
 // Known reports whether v is a member of ProcessBindOutcome.
 func (v ProcessBindOutcome) Known() bool {
+	_, ok := v.WireName()
+	return ok
+}
+
+// GroupChangeOutcome is a closed vocabulary. Its numeric values are private implementation
+// tags; String and ParseGroupChangeOutcome preserve the exact wire words.
+type GroupChangeOutcome uint32
+
+const (
+	GroupChangeOutcomeApplied      GroupChangeOutcome = 1
+	GroupChangeOutcomeUnknownLease GroupChangeOutcome = 2
+	GroupChangeOutcomeNotPermitted GroupChangeOutcome = 3
+	GroupChangeOutcomeOtherPool    GroupChangeOutcome = 4
+	GroupChangeOutcomeFull         GroupChangeOutcome = 5
+	GroupChangeOutcomeInvalid      GroupChangeOutcome = 6
+	GroupChangeOutcomeUnavailable  GroupChangeOutcome = 7
+	GroupChangeOutcomeForbidden    GroupChangeOutcome = 8
+)
+
+// String returns v's exact wire word, or the empty string for an invalid value.
+func (v GroupChangeOutcome) String() string {
+	word, _ := v.WireName()
+	return word
+}
+
+// WireName returns v's exact wire word and whether v names a member.
+func (v GroupChangeOutcome) WireName() (string, bool) {
+	switch v {
+	case GroupChangeOutcomeApplied:
+		return "applied", true
+	case GroupChangeOutcomeUnknownLease:
+		return "unknown_lease", true
+	case GroupChangeOutcomeNotPermitted:
+		return "not_permitted", true
+	case GroupChangeOutcomeOtherPool:
+		return "other_pool", true
+	case GroupChangeOutcomeFull:
+		return "full", true
+	case GroupChangeOutcomeInvalid:
+		return "invalid", true
+	case GroupChangeOutcomeUnavailable:
+		return "unavailable", true
+	case GroupChangeOutcomeForbidden:
+		return "forbidden", true
+	}
+	return "", false
+}
+
+// ParseGroupChangeOutcome returns the member named by an exact wire word.
+func ParseGroupChangeOutcome(word string) (GroupChangeOutcome, bool) {
+	switch word {
+	case "applied":
+		return GroupChangeOutcomeApplied, true
+	case "unknown_lease":
+		return GroupChangeOutcomeUnknownLease, true
+	case "not_permitted":
+		return GroupChangeOutcomeNotPermitted, true
+	case "other_pool":
+		return GroupChangeOutcomeOtherPool, true
+	case "full":
+		return GroupChangeOutcomeFull, true
+	case "invalid":
+		return GroupChangeOutcomeInvalid, true
+	case "unavailable":
+		return GroupChangeOutcomeUnavailable, true
+	case "forbidden":
+		return GroupChangeOutcomeForbidden, true
+	}
+	return GroupChangeOutcome(0), false
+}
+
+// MarshalText preserves the member's exact wire word for standard text users,
+// including JSON object keys. Invalid and zero values are refused.
+func (v GroupChangeOutcome) MarshalText() ([]byte, error) {
+	word, ok := v.WireName()
+	if !ok {
+		return nil, &Refusal{Word: "bad_enum", Offset: 0}
+	}
+	return []byte(word), nil
+}
+
+// UnmarshalText accepts an exact wire word and refuses unknown text.
+func (v *GroupChangeOutcome) UnmarshalText(text []byte) error {
+	word, ok := ParseGroupChangeOutcome(string(text))
+	if !ok {
+		return &Refusal{Word: "bad_enum", Offset: 0}
+	}
+	*v = word
+	return nil
+}
+
+// MarshalJSON keeps closed vocabularies as JSON strings rather than their
+// private numeric implementation tags.
+func (v GroupChangeOutcome) MarshalJSON() ([]byte, error) {
+	word, ok := v.WireName()
+	if !ok {
+		return nil, &Refusal{Word: "bad_enum", Offset: 0}
+	}
+	return esc(nil, word), nil
+}
+
+// UnmarshalJSON accepts only an exact JSON string member. Numbers, null and
+// unknown strings are refused by the same codec rules as generated records.
+func (v *GroupChangeOutcome) UnmarshalJSON(data []byte) error {
+	r := reader{buf: data}
+	r.ws()
+	word, err := r.str()
+	if err != nil {
+		return err
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		return r.refuse("trailing_bytes")
+	}
+	parsed, ok := ParseGroupChangeOutcome(word)
+	if !ok {
+		return r.refuse("bad_enum")
+	}
+	*v = parsed
+	return nil
+}
+
+// GroupChangeOutcomeValues returns every member of GroupChangeOutcome in declaration order, in a new slice.
+func GroupChangeOutcomeValues() []GroupChangeOutcome {
+	return []GroupChangeOutcome{GroupChangeOutcomeApplied, GroupChangeOutcomeUnknownLease, GroupChangeOutcomeNotPermitted, GroupChangeOutcomeOtherPool, GroupChangeOutcomeFull, GroupChangeOutcomeInvalid, GroupChangeOutcomeUnavailable, GroupChangeOutcomeForbidden}
+}
+
+// IsKnown reports whether v is a declared member of GroupChangeOutcome.
+func (v GroupChangeOutcome) IsKnown() bool { return v.Known() }
+
+// Known reports whether v is a member of GroupChangeOutcome.
+func (v GroupChangeOutcome) Known() bool {
 	_, ok := v.WireName()
 	return ok
 }
@@ -1580,6 +1833,17 @@ type AcquireResult struct {
 	Asked   []YieldRecord
 }
 
+// The bound caller's own pending AcquireRequest. waiting carries the request's
+// current word and revision. none means no request with that key is pending for
+// the caller: it never began, it ended, or another caller made it. A request
+// that ends while observed answers none with its revision advanced. Other
+// outcomes carry an empty word and revision 0.
+type PendingAcquire struct {
+	Outcome  PendingOutcome
+	Word     string
+	Revision int64
+}
+
 // lease is present exactly for acquired. asked is always empty: AcquireFree
 // asks nobody to yield. Its outcomes belong to this new method; Acquire retains
 // its published closed vocabulary.
@@ -1638,6 +1902,13 @@ type LeaseChangeResult struct {
 // reservation in place; no process identity is published in the holder table.
 type ProcessBindResult struct {
 	Outcome ProcessBindOutcome
+}
+
+// borrowers is the group's borrower count after the change; for YieldBorrowers,
+// the number of borrowers asked.
+type GroupChangeResult struct {
+	Outcome   GroupChangeOutcome
+	Borrowers int64
 }
 
 // The one refusal record every OA service carries beside a refusing outcome
@@ -1736,6 +2007,19 @@ type oaLeasesAcquireArguments struct {
 	WaitMs   int64
 }
 
+type oaLeasesAcquireRequestArguments struct {
+	Request  string
+	Resource string
+	Amount   int64
+	WaitMs   int64
+}
+
+type oaLeasesObservePendingArguments struct {
+	Request  string
+	Revision int64
+	WaitMs   int64
+}
+
 type oaLeasesAcquireFreeArguments struct {
 	Resource string
 	Amount   int64
@@ -1770,11 +2054,29 @@ type oaLeasesLabelArguments struct {
 	Text  string
 }
 
+type oaLeasesAddBorrowerArguments struct {
+	Holding         string
+	BorrowerLease   string
+	BorrowerProgram string
+}
+
+type oaLeasesRemoveBorrowerArguments struct {
+	Holding       string
+	BorrowerLease string
+}
+
+type oaLeasesYieldBorrowersArguments struct {
+	Holding string
+	Reason  string
+}
+
 type oaServiceFrame struct {
 	Version   int32
 	Service   string
 	Method    string
 	Arguments Raw
+	TimeoutMs *int64
+	Park      *bool
 }
 
 type oaServiceReply struct {
@@ -1806,6 +2108,14 @@ type oaLeasesAcquireResult struct {
 	Value AcquireResult
 }
 
+type oaLeasesAcquireRequestResult struct {
+	Value AcquireResult
+}
+
+type oaLeasesObservePendingResult struct {
+	Value PendingAcquire
+}
+
 type oaLeasesAcquireFreeResult struct {
 	Value AcquireFreeResult
 }
@@ -1832,6 +2142,18 @@ type oaLeasesBindProcessResult struct {
 
 type oaLeasesLabelResult struct {
 	Value LeaseChangeResult
+}
+
+type oaLeasesAddBorrowerResult struct {
+	Value GroupChangeResult
+}
+
+type oaLeasesRemoveBorrowerResult struct {
+	Value GroupChangeResult
+}
+
+type oaLeasesYieldBorrowersResult struct {
+	Value GroupChangeResult
 }
 
 func encHolder(out []byte, v *Holder, depth int) []byte {
@@ -2100,6 +2422,44 @@ func encAcquireResult(out []byte, v *AcquireResult, depth int) []byte {
 	return append(out, '}')
 }
 
+func encPendingAcquire(out []byte, v *PendingAcquire, depth int) []byte {
+	if n := len(v.Word); n > 128 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Word {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if v.Revision < 0 || v.Revision > 9223372036854775807 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if !(v.Outcome).Known() {
+		panic(&Refusal{Word: "bad_enum", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "outcome")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Outcome.String())
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "word")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Word)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "revision")
+	out = append(out, ':', ' ')
+	out = num(out, v.Revision)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
 func encAcquireFreeResult(out []byte, v *AcquireFreeResult, depth int) []byte {
 	if !(v.Outcome).Known() {
 		panic(&Refusal{Word: "bad_enum", Offset: 0})
@@ -2308,6 +2668,30 @@ func encProcessBindResult(out []byte, v *ProcessBindResult, depth int) []byte {
 	out = esc(out, "outcome")
 	out = append(out, ':', ' ')
 	out = esc(out, v.Outcome.String())
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encGroupChangeResult(out []byte, v *GroupChangeResult, depth int) []byte {
+	if v.Borrowers < 0 || v.Borrowers > 16 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if !(v.Outcome).Known() {
+		panic(&Refusal{Word: "bad_enum", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "outcome")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Outcome.String())
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "borrowers")
+	out = append(out, ':', ' ')
+	out = num(out, v.Borrowers)
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -2758,6 +3142,96 @@ func encOALeasesAcquireArguments(out []byte, v *oaLeasesAcquireArguments, depth 
 	return append(out, '}')
 }
 
+func encOALeasesAcquireRequestArguments(out []byte, v *oaLeasesAcquireRequestArguments, depth int) []byte {
+	if n := len(v.Request); n < 16 || n > 128 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for i := 0; i < len(v.Request); i++ {
+		if c := v.Request[i]; !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.Resource); n < 1 || n > 1024 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Resource {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if v.Amount < 0 || v.Amount > 9223372036854775807 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if v.WaitMs < 0 || v.WaitMs > 120000 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "request")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Request)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "resource")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Resource)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "amount")
+	out = append(out, ':', ' ')
+	out = num(out, v.Amount)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "wait_ms")
+	out = append(out, ':', ' ')
+	out = num(out, v.WaitMs)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOALeasesObservePendingArguments(out []byte, v *oaLeasesObservePendingArguments, depth int) []byte {
+	if n := len(v.Request); n < 16 || n > 128 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for i := 0; i < len(v.Request); i++ {
+		if c := v.Request[i]; !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if v.Revision < 0 || v.Revision > 9223372036854775807 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if v.WaitMs < 0 || v.WaitMs > 30000 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "request")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Request)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "revision")
+	out = append(out, ':', ' ')
+	out = num(out, v.Revision)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "wait_ms")
+	out = append(out, ':', ' ')
+	out = num(out, v.WaitMs)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
 func encOALeasesAcquireFreeArguments(out []byte, v *oaLeasesAcquireFreeArguments, depth int) []byte {
 	out = append(out, '{')
 	out = append(out, '\n')
@@ -2889,6 +3363,122 @@ func encOALeasesLabelArguments(out []byte, v *oaLeasesLabelArguments, depth int)
 	return append(out, '}')
 }
 
+func encOALeasesAddBorrowerArguments(out []byte, v *oaLeasesAddBorrowerArguments, depth int) []byte {
+	if n := len(v.Holding); n < 1 || n > 128 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Holding {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.BorrowerLease); n < 1 || n > 128 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.BorrowerLease {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.BorrowerProgram); n < 1 || n > 1024 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.BorrowerProgram {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "holding")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Holding)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "borrower_lease")
+	out = append(out, ':', ' ')
+	out = esc(out, v.BorrowerLease)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "borrower_program")
+	out = append(out, ':', ' ')
+	out = esc(out, v.BorrowerProgram)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOALeasesRemoveBorrowerArguments(out []byte, v *oaLeasesRemoveBorrowerArguments, depth int) []byte {
+	if n := len(v.Holding); n < 1 || n > 128 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Holding {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.BorrowerLease); n < 1 || n > 128 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.BorrowerLease {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "holding")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Holding)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "borrower_lease")
+	out = append(out, ':', ' ')
+	out = esc(out, v.BorrowerLease)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOALeasesYieldBorrowersArguments(out []byte, v *oaLeasesYieldBorrowersArguments, depth int) []byte {
+	if n := len(v.Holding); n < 1 || n > 128 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Holding {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.Reason); n < 1 || n > 200 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Reason {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "holding")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Holding)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "reason")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Reason)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
 func encOAServiceFrame(out []byte, v *oaServiceFrame, depth int) []byte {
 	out = append(out, '{')
 	out = append(out, '\n')
@@ -2914,6 +3504,26 @@ func encOAServiceFrame(out []byte, v *oaServiceFrame, depth int) []byte {
 	out = esc(out, "arguments")
 	out = append(out, ':', ' ')
 	out = append(out, v.Arguments...)
+	if v.TimeoutMs != nil {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "timeout_ms")
+		out = append(out, ':', ' ')
+		out = num(out, *v.TimeoutMs)
+	}
+	if v.Park != nil {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "park")
+		out = append(out, ':', ' ')
+		if *v.Park {
+			out = append(out, 't', 'r', 'u', 'e')
+		} else {
+			out = append(out, 'f', 'a', 'l', 's', 'e')
+		}
+	}
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -3025,6 +3635,30 @@ func encOALeasesAcquireResult(out []byte, v *oaLeasesAcquireResult, depth int) [
 	return append(out, '}')
 }
 
+func encOALeasesAcquireRequestResult(out []byte, v *oaLeasesAcquireRequestResult, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "value")
+	out = append(out, ':', ' ')
+	out = encAcquireResult(out, &v.Value, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOALeasesObservePendingResult(out []byte, v *oaLeasesObservePendingResult, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "value")
+	out = append(out, ':', ' ')
+	out = encPendingAcquire(out, &v.Value, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
 func encOALeasesAcquireFreeResult(out []byte, v *oaLeasesAcquireFreeResult, depth int) []byte {
 	out = append(out, '{')
 	out = append(out, '\n')
@@ -3104,6 +3738,42 @@ func encOALeasesLabelResult(out []byte, v *oaLeasesLabelResult, depth int) []byt
 	out = esc(out, "value")
 	out = append(out, ':', ' ')
 	out = encLeaseChangeResult(out, &v.Value, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOALeasesAddBorrowerResult(out []byte, v *oaLeasesAddBorrowerResult, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "value")
+	out = append(out, ':', ' ')
+	out = encGroupChangeResult(out, &v.Value, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOALeasesRemoveBorrowerResult(out []byte, v *oaLeasesRemoveBorrowerResult, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "value")
+	out = append(out, ':', ' ')
+	out = encGroupChangeResult(out, &v.Value, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOALeasesYieldBorrowersResult(out []byte, v *oaLeasesYieldBorrowersResult, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "value")
+	out = append(out, ':', ' ')
+	out = encGroupChangeResult(out, &v.Value, depth+1)
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -4674,6 +5344,103 @@ func (r *reader) decodeAcquireResult() (*AcquireResult, error) {
 	return v, nil
 }
 
+func (r *reader) decodePendingAcquire() (*PendingAcquire, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &PendingAcquire{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "outcome":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				word, ok := ParsePendingOutcome(x)
+				if !ok {
+					return nil, r.refuse("bad_enum")
+				}
+				v.Outcome = word
+			case "word":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Word = x
+			case "revision":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.Revision = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&7 != 7 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Word); n > 128 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Word {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if v.Revision < 0 || v.Revision > 9223372036854775807 {
+		return nil, r.refuse("bad_value")
+	}
+	if !(v.Outcome).Known() {
+		return nil, r.refuse("bad_enum")
+	}
+	return v, nil
+}
+
 func (r *reader) decodeAcquireFreeResult() (*AcquireFreeResult, error) {
 	if r.at() != '{' {
 		return nil, r.refuse("wrong_type")
@@ -5353,6 +6120,85 @@ func (r *reader) decodeProcessBindResult() (*ProcessBindResult, error) {
 	r.depth--
 	if seen&1 != 1 {
 		return nil, r.refuse("missing_field")
+	}
+	if !(v.Outcome).Known() {
+		return nil, r.refuse("bad_enum")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeGroupChangeResult() (*GroupChangeResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &GroupChangeResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "outcome":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				word, ok := ParseGroupChangeOutcome(x)
+				if !ok {
+					return nil, r.refuse("bad_enum")
+				}
+				v.Outcome = word
+			case "borrowers":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.Borrowers = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&3 != 3 {
+		return nil, r.refuse("missing_field")
+	}
+	if v.Borrowers < 0 || v.Borrowers > 16 {
+		return nil, r.refuse("bad_value")
 	}
 	if !(v.Outcome).Known() {
 		return nil, r.refuse("bad_enum")
@@ -6347,6 +7193,210 @@ func (r *reader) decodeOALeasesAcquireArguments() (*oaLeasesAcquireArguments, er
 	return v, nil
 }
 
+func (r *reader) decodeOALeasesAcquireRequestArguments() (*oaLeasesAcquireRequestArguments, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaLeasesAcquireRequestArguments{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "request":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Request = x
+			case "resource":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Resource = x
+			case "amount":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.Amount = x
+			case "wait_ms":
+				if seen&8 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 8
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.WaitMs = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&15 != 15 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Request); n < 16 || n > 128 {
+		return nil, r.refuse("bad_value")
+	}
+	for i := 0; i < len(v.Request); i++ {
+		if c := v.Request[i]; !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.Resource); n < 1 || n > 1024 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Resource {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if v.Amount < 0 || v.Amount > 9223372036854775807 {
+		return nil, r.refuse("bad_value")
+	}
+	if v.WaitMs < 0 || v.WaitMs > 120000 {
+		return nil, r.refuse("bad_value")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOALeasesObservePendingArguments() (*oaLeasesObservePendingArguments, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaLeasesObservePendingArguments{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "request":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Request = x
+			case "revision":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.Revision = x
+			case "wait_ms":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.WaitMs = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&7 != 7 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Request); n < 16 || n > 128 {
+		return nil, r.refuse("bad_value")
+	}
+	for i := 0; i < len(v.Request); i++ {
+		if c := v.Request[i]; !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if v.Revision < 0 || v.Revision > 9223372036854775807 {
+		return nil, r.refuse("bad_value")
+	}
+	if v.WaitMs < 0 || v.WaitMs > 30000 {
+		return nil, r.refuse("bad_value")
+	}
+	return v, nil
+}
+
 func (r *reader) decodeOALeasesAcquireFreeArguments() (*oaLeasesAcquireFreeArguments, error) {
 	if r.at() != '{' {
 		return nil, r.refuse("wrong_type")
@@ -6835,6 +7885,279 @@ func (r *reader) decodeOALeasesLabelArguments() (*oaLeasesLabelArguments, error)
 	return v, nil
 }
 
+func (r *reader) decodeOALeasesAddBorrowerArguments() (*oaLeasesAddBorrowerArguments, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaLeasesAddBorrowerArguments{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "holding":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Holding = x
+			case "borrower_lease":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.BorrowerLease = x
+			case "borrower_program":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.BorrowerProgram = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&7 != 7 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Holding); n < 1 || n > 128 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Holding {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.BorrowerLease); n < 1 || n > 128 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.BorrowerLease {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.BorrowerProgram); n < 1 || n > 1024 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.BorrowerProgram {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOALeasesRemoveBorrowerArguments() (*oaLeasesRemoveBorrowerArguments, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaLeasesRemoveBorrowerArguments{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "holding":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Holding = x
+			case "borrower_lease":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.BorrowerLease = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&3 != 3 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Holding); n < 1 || n > 128 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Holding {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.BorrowerLease); n < 1 || n > 128 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.BorrowerLease {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOALeasesYieldBorrowersArguments() (*oaLeasesYieldBorrowersArguments, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaLeasesYieldBorrowersArguments{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "holding":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Holding = x
+			case "reason":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Reason = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&3 != 3 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Holding); n < 1 || n > 128 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Holding {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.Reason); n < 1 || n > 200 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Reason {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	return v, nil
+}
+
 func (r *reader) decodeOAServiceFrame() (*oaServiceFrame, error) {
 	if r.at() != '{' {
 		return nil, r.refuse("wrong_type")
@@ -6903,6 +8226,26 @@ func (r *reader) decodeOAServiceFrame() (*oaServiceFrame, error) {
 					return nil, err
 				}
 				v.Arguments = x
+			case "timeout_ms":
+				if seen&16 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 16
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.TimeoutMs = &x
+			case "park":
+				if seen&32 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 32
+				x, err := r.boolean()
+				if err != nil {
+					return nil, err
+				}
+				v.Park = &x
 			default:
 				return nil, r.refuse("unknown_field")
 			}
@@ -7303,6 +8646,124 @@ func (r *reader) decodeOALeasesAcquireResult() (*oaLeasesAcquireResult, error) {
 				}
 				seen |= 1
 				x, err := r.decodeAcquireResult()
+				if err != nil {
+					return nil, err
+				}
+				v.Value = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOALeasesAcquireRequestResult() (*oaLeasesAcquireRequestResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaLeasesAcquireRequestResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "value":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeAcquireResult()
+				if err != nil {
+					return nil, err
+				}
+				v.Value = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOALeasesObservePendingResult() (*oaLeasesObservePendingResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaLeasesObservePendingResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "value":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodePendingAcquire()
 				if err != nil {
 					return nil, err
 				}
@@ -7741,6 +9202,183 @@ func (r *reader) decodeOALeasesLabelResult() (*oaLeasesLabelResult, error) {
 	return v, nil
 }
 
+func (r *reader) decodeOALeasesAddBorrowerResult() (*oaLeasesAddBorrowerResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaLeasesAddBorrowerResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "value":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeGroupChangeResult()
+				if err != nil {
+					return nil, err
+				}
+				v.Value = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOALeasesRemoveBorrowerResult() (*oaLeasesRemoveBorrowerResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaLeasesRemoveBorrowerResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "value":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeGroupChangeResult()
+				if err != nil {
+					return nil, err
+				}
+				v.Value = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOALeasesYieldBorrowersResult() (*oaLeasesYieldBorrowersResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaLeasesYieldBorrowersResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "value":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeGroupChangeResult()
+				if err != nil {
+					return nil, err
+				}
+				v.Value = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
 func Decode(in []byte) (*ResourceState, error) {
 	r := &reader{buf: in}
 	r.ws()
@@ -7825,6 +9463,13 @@ func ToJSON(v any) (out []byte, err error) {
 			return nil, &Refusal{Word: "wrong_type"}
 		}
 		return encAcquireResult(nil, v, 0), nil
+	case PendingAcquire:
+		return encPendingAcquire(nil, &v, 0), nil
+	case *PendingAcquire:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encPendingAcquire(nil, v, 0), nil
 	case AcquireFreeResult:
 		return encAcquireFreeResult(nil, &v, 0), nil
 	case *AcquireFreeResult:
@@ -7888,6 +9533,13 @@ func ToJSON(v any) (out []byte, err error) {
 			return nil, &Refusal{Word: "wrong_type"}
 		}
 		return encProcessBindResult(nil, v, 0), nil
+	case GroupChangeResult:
+		return encGroupChangeResult(nil, &v, 0), nil
+	case *GroupChangeResult:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encGroupChangeResult(nil, v, 0), nil
 	case EndpointRefusalDetail:
 		return encEndpointRefusalDetail(nil, &v, 0), nil
 	case *EndpointRefusalDetail:
@@ -8045,6 +9697,20 @@ func FromJSON(data []byte, v any) error {
 		}
 		*p = *x
 		return nil
+	case *PendingAcquire:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodePendingAcquire()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
 	case *AcquireFreeResult:
 		if p == nil {
 			return &Refusal{Word: "wrong_type"}
@@ -8171,6 +9837,20 @@ func FromJSON(data []byte, v any) error {
 		}
 		*p = *x
 		return nil
+	case *GroupChangeResult:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeGroupChangeResult()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
 	case *EndpointRefusalDetail:
 		if p == nil {
 			return &Refusal{Word: "wrong_type"}
@@ -8262,8 +9942,9 @@ func refusalRank(word string) int {
 type FrameWriter interface{ WriteFrame(frame []byte) error }
 type DispatchError string
 
-func (e DispatchError) Error() string { return string(e) }
-func servicePayload(frame []byte) (*oaServiceFrame, error) {
+func (e DispatchError) Error() string                      { return string(e) }
+func servicePayload(frame []byte) (*oaServiceFrame, error) { return servicePayloadMode(frame, false) }
+func servicePayloadMode(frame []byte, allowPark bool) (*oaServiceFrame, error) {
 	r := &reader{buf: frame}
 	r.ws()
 	v, err := r.decodeOAServiceFrame()
@@ -8277,7 +9958,102 @@ func servicePayload(frame []byte) (*oaServiceFrame, error) {
 	if v.Version != 1 {
 		return nil, DispatchError("unknown_version")
 	}
+	if v.Park != nil {
+		if !allowPark {
+			return nil, DispatchError("unknown_field")
+		}
+		if !*v.Park {
+			return nil, DispatchError("bad_value")
+		}
+	}
 	return v, nil
+}
+
+// CallContext is the context a handler of frame runs under: parent, the
+// transport's call context, which ends when the caller's connection closes,
+// ending also when the caller's remaining time the envelope carries runs out
+// (timeout_ms, abstraction-ipc IPC-A1). A frame without timeout_ms keeps
+// parent's own deadline, the server's documented default.
+func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc) {
+	v, err := servicePayload(frame)
+	if err != nil {
+		return context.WithCancel(parent)
+	}
+	return callContext(parent, v)
+}
+
+// maxTimeoutMs is 100 years: a timeout_ms above it reads as absent (IPC-A1).
+const maxTimeoutMs = int64(100 * 365 * 24 * 3600 * 1000)
+
+func callContext(parent context.Context, v *oaServiceFrame) (context.Context, context.CancelFunc) {
+	if v.TimeoutMs == nil || *v.TimeoutMs > maxTimeoutMs {
+		return context.WithCancel(parent)
+	}
+	ms := *v.TimeoutMs
+	if ms < 0 {
+		ms = 0
+	}
+	return context.WithTimeout(parent, time.Duration(ms)*time.Millisecond)
+}
+
+// RetimedFrame is frame with its timeout_ms set to timeoutMs, or removed when
+// timeoutMs is nil, for a relay that forwards a frame it received
+// (abstraction-ipc IPC-D2): the remainder to a peer that reads it, nothing to
+// one that did not advertise it (IPC-S6).
+func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				out = nil
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	v, err := servicePayload(frame)
+	if err != nil {
+		return nil, err
+	}
+	v.TimeoutMs = timeoutMs
+	out = encOAServiceFrame(nil, v, 0)
+	if _, err = servicePayload(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// exchangeTimed sends a client's frame. A transport whose peer reads
+// timeout_ms (IPC-S6) has it rebuilt with the call's remaining milliseconds
+// when it writes; any other transport sends frame as it is.
+func exchangeTimed(t interface{}, frame []byte, v oaServiceFrame) ([]byte, error) {
+	if x, ok := t.(interface {
+		ExchangeFrameTimed([]byte, func(int64) ([]byte, error)) ([]byte, error)
+	}); ok {
+		return x.ExchangeFrameTimed(frame, func(ms int64) (out []byte, err error) {
+			defer func() {
+				if p := recover(); p != nil {
+					if e, ok := p.(*Refusal); ok {
+						out = nil
+						err = e
+					} else {
+						panic(p)
+					}
+				}
+			}()
+			v.TimeoutMs = &ms
+			out = encOAServiceFrame(nil, &v, 0)
+			if _, err = servicePayload(out); err != nil {
+				return nil, err
+			}
+			return out, nil
+		})
+	}
+	x, ok := t.(interface{ ExchangeFrame([]byte) ([]byte, error) })
+	if !ok {
+		return nil, DispatchError("wrong_mode")
+	}
+	return x.ExchangeFrame(frame)
 }
 
 // ServiceName validates the request envelope and version for routing. The chosen
@@ -8368,13 +10144,13 @@ func serviceReply(v *oaServiceFrame, payload Raw, err error) (frame []byte, outE
 	}()
 	reply := oaServiceReply{Version: 1, Service: v.Service, Method: v.Method, Ok: err == nil, Payload: payload}
 	if err != nil {
-		e := oaServiceError{Code: string(ServiceErrorCodeHandlerError), Message: "handler failed"}
+		e := oaServiceError{Code: string(ServiceErrorCodeInternal), Message: "handler failed"}
 		switch x := err.(type) {
 		case *ServiceError:
 			if x.Code != "" {
 				e.Code = string(x.Code)
+				e.Message = x.Message
 			}
-			e.Message = x.Message
 		case DispatchError:
 			e.Code = string(x)
 			e.Message = ""
@@ -8394,7 +10170,12 @@ func serviceReply(v *oaServiceFrame, payload Raw, err error) (frame []byte, outE
 	return frame, nil
 }
 
-// handlerPanic writes a recovered handler panic and its stack to standard error.
+// handlerPanicSlog is log/slog's handler as this package found it; a program
+// that replaces it receives handler panics (logging LOG-S18).
+var handlerPanicSlog = slog.Default().Handler()
+
+// handlerPanic writes a recovered handler panic and its stack to standard
+// error, and to the program's own slog handler when it installed one.
 func handlerPanic(service, method string, p interface{}) {
 	value := "a value that is neither a string nor an error"
 	func() {
@@ -8408,7 +10189,14 @@ func handlerPanic(service, method string, p interface{}) {
 			value = v.String()
 		}
 	}()
-	print(service, " ", method, ": handler panic: ", value, "\n", string(debug.Stack()))
+	stack := string(debug.Stack())
+	print(service, " ", method, ": handler panic: ", value, "\n", stack)
+	go func() {
+		defer func() { _ = recover() }()
+		if slog.Default().Handler() != handlerPanicSlog {
+			slog.Error("handler panic", "crash.kind", "panic", "crash.source", "dispatcher", "crash.service", service, "crash.method", method, "crash.value", value, "crash.stack", stack)
+		}
+	}()
 }
 
 // EndpointContract is abstraction.facade/endpoint@1, which every dispatcher
@@ -8526,6 +10314,18 @@ func ServeEndpoint(frame []byte, program, version string, services ...ServedServ
 
 // ServeEndpointWithChecks supplies one program-level observation list.
 func ServeEndpointWithChecks(frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error) {
+	return serveEndpoint(context.Background(), frame, program, version, checks, services...)
+}
+
+// ServeEndpointContext is ServeEndpoint under the transport's call context,
+// which ends when the caller's connection closes. Each service answers
+// through its ExchangeFrameContext, whose handler runs under ctx ending also
+// at the caller's timeout_ms.
+func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error) {
+	return serveEndpoint(ctx, frame, program, version, nil, services...)
+}
+
+func serveEndpoint(ctx context.Context, frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error) {
 	v, err := servicePayload(frame)
 	if err != nil {
 		return nil, err
@@ -8540,6 +10340,11 @@ func ServeEndpointWithChecks(frame []byte, program, version string, checks []End
 	for _, service := range services {
 		if service.ServiceContract() != v.Service {
 			continue
+		}
+		if exchanger, ok := service.(interface {
+			ExchangeFrameContext(context.Context, []byte) ([]byte, error)
+		}); ok {
+			return exchanger.ExchangeFrameContext(ctx, frame)
 		}
 		if exchanger, ok := service.(interface{ ExchangeFrame([]byte) ([]byte, error) }); ok {
 			return exchanger.ExchangeFrame(frame)
@@ -8620,7 +10425,7 @@ func ServeEndpointRemote(frame []byte, program, version string, admit func(contr
 		defer func() {
 			if p := recover(); p != nil {
 				handlerPanic(v.Service, v.Method+" admission", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}()
 		return admit(v.Service, v.Method, profile)
@@ -8682,6 +10487,107 @@ func RemoteMethodProfile(service interface{}, contract, method string) string {
 	return "local"
 }
 
+// contextTransport sends each frame under one context. A context already done
+// sends nothing; otherwise the frame goes through the transport's
+// ExchangeFrameContext or WriteFrameContext when it has them, as
+// listen.FrameClient does, or its ExchangeFrame or WriteFrame.
+type contextTransport struct {
+	transport interface{}
+	ctx       context.Context
+}
+
+func withContext(transport interface{}, ctx context.Context) contextTransport {
+	if c, ok := transport.(contextTransport); ok {
+		transport = c.transport
+	}
+	return contextTransport{transport: transport, ctx: ctx}
+}
+func (c contextTransport) ExchangeFrame(frame []byte) ([]byte, error) {
+	if err := c.ctx.Err(); err != nil {
+		return nil, err
+	}
+	if t, ok := c.transport.(interface {
+		ExchangeFrameContext(context.Context, []byte) ([]byte, error)
+	}); ok {
+		return t.ExchangeFrameContext(c.ctx, frame)
+	}
+	t, ok := c.transport.(interface{ ExchangeFrame([]byte) ([]byte, error) })
+	if !ok {
+		return nil, DispatchError("wrong_mode")
+	}
+	return t.ExchangeFrame(frame)
+}
+func (c contextTransport) ExchangeFrameTimed(frame []byte, timed func(int64) ([]byte, error)) ([]byte, error) {
+	if err := c.ctx.Err(); err != nil {
+		return nil, err
+	}
+	if t, ok := c.transport.(interface {
+		ExchangeFrameTimedContext(context.Context, []byte, func(int64) ([]byte, error)) ([]byte, error)
+	}); ok {
+		return t.ExchangeFrameTimedContext(c.ctx, frame, timed)
+	}
+	return c.ExchangeFrame(frame)
+}
+func (c contextTransport) WriteFrame(frame []byte) error {
+	if err := c.ctx.Err(); err != nil {
+		return err
+	}
+	if t, ok := c.transport.(interface {
+		WriteFrameContext(context.Context, []byte) error
+	}); ok {
+		return t.WriteFrameContext(c.ctx, frame)
+	}
+	t, ok := c.transport.(interface{ WriteFrame([]byte) error })
+	if !ok {
+		return DispatchError("wrong_mode")
+	}
+	return t.WriteFrame(frame)
+}
+
+func (c contextTransport) ExchangeFrameParked(frame []byte, timed func(int64) ([]byte, error), parked func(*int64) ([]byte, error)) ([]byte, bool, error) {
+	if err := c.ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	if t, ok := c.transport.(interface {
+		ExchangeFrameParkedContext(context.Context, []byte, func(int64) ([]byte, error), func(*int64) ([]byte, error)) ([]byte, bool, error)
+	}); ok {
+		return t.ExchangeFrameParkedContext(c.ctx, frame, timed, parked)
+	}
+	reply, err := c.ExchangeFrameTimed(frame, timed)
+	return reply, false, err
+}
+func exchangeParkedWait(t interface{}, frame []byte, v oaServiceFrame) ([]byte, bool, error) {
+	if x, ok := t.(interface {
+		ExchangeFrameParked([]byte, func(int64) ([]byte, error), func(*int64) ([]byte, error)) ([]byte, bool, error)
+	}); ok {
+		build := func(park bool, ms *int64) (out []byte, err error) {
+			defer func() {
+				if p := recover(); p != nil {
+					if e, ok := p.(*Refusal); ok {
+						out = nil
+						err = e
+					} else {
+						panic(p)
+					}
+				}
+			}()
+			request := v
+			request.TimeoutMs = ms
+			if park {
+				request.Park = &park
+			}
+			out = encOAServiceFrame(nil, &request, 0)
+			if _, err = servicePayloadMode(out, park); err != nil {
+				return nil, err
+			}
+			return out, nil
+		}
+		return x.ExchangeFrameParked(frame, func(ms int64) ([]byte, error) { return build(false, &ms) }, func(ms *int64) ([]byte, error) { return build(true, ms) })
+	}
+	reply, err := exchangeTimed(t, frame, v)
+	return reply, false, err
+}
+
 type Table interface {
 	Resources() (ResourcesResult, error)
 	Holders(resource string, fresh bool) (HoldersResult, error)
@@ -8693,8 +10599,26 @@ type TableClient struct{ transport TableTransport }
 
 func NewTableClient(t TableTransport) *TableClient { return &TableClient{transport: t} }
 
-type TableDispatcher struct{ Handler Table }
+type TableDispatcher struct {
+	Handler Table
+	// HandlerFor, when set, makes the handler of each call, under a context that
+	// ends when the caller's connection closes or its timeout_ms runs out
+	// (CallContext). It answers in place of Handler.
+	HandlerFor func(ctx context.Context) Table
+}
 
+func (d *TableDispatcher) handler(ctx context.Context, v *oaServiceFrame) (Table, context.CancelFunc) {
+	if d.HandlerFor == nil {
+		return d.Handler, func() {}
+	}
+	ctx, cancel := callContext(ctx, v)
+	return d.HandlerFor(ctx), cancel
+}
+
+// WithContext returns a client that sends each call under ctx.
+func (c *TableClient) WithContext(ctx context.Context) *TableClient {
+	return &TableClient{transport: withContext(c.transport, ctx)}
+}
 func (d *TableDispatcher) RemoteMethodProfile(contract, method string) (string, bool) {
 	if contract == "abstraction.facade/endpoint@1" && method == "Describe" {
 		return "see", true
@@ -8730,7 +10654,7 @@ func (c *TableClient) Resources() (result ResourcesResult, err error) {
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -8776,7 +10700,7 @@ func (c *TableClient) Holders(resource string, fresh bool) (result HoldersResult
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -8853,7 +10777,16 @@ func (d *TableDispatcher) WriteFrame(frame []byte) error {
 		return DispatchError("unknown_method")
 	}
 }
+
+// ExchangeFrame answers one request frame outside any transport call.
 func (d *TableDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
+	return d.ExchangeFrameContext(context.Background(), frame)
+}
+
+// ExchangeFrameContext answers one request frame. ctx is the transport's call
+// context, which ends when the caller's connection closes; HandlerFor's handler
+// runs under it, ending also at the caller's timeout_ms.
+func (d *TableDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error) {
 	v, err := servicePayload(frame)
 	if err != nil {
 		return nil, err
@@ -8879,7 +10812,9 @@ func (d *TableDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeResources(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeResources(h, args)
 		return serviceReply(v, payload, err)
 	case "Holders":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -8892,13 +10827,15 @@ func (d *TableDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeHolders(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeHolders(h, args)
 		return serviceReply(v, payload, err)
 	default:
 		return serviceReply(v, "", DispatchError("unknown_method"))
 	}
 }
-func (d *TableDispatcher) invokeResources(args *oaTableResourcesArguments) (payload Raw, err error) {
+func (d *TableDispatcher) invokeResources(h Table, args *oaTableResourcesArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -8906,12 +10843,12 @@ func (d *TableDispatcher) invokeResources(args *oaTableResourcesArguments) (payl
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.resource/table@1", "Resources", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result ResourcesResult
-	result, err = d.Handler.Resources()
+	result, err = h.Resources()
 	if err != nil {
 		return
 	}
@@ -8935,7 +10872,7 @@ func (d *TableDispatcher) invokeResources(args *oaTableResourcesArguments) (payl
 	}
 	return
 }
-func (d *TableDispatcher) invokeHolders(args *oaTableHoldersArguments) (payload Raw, err error) {
+func (d *TableDispatcher) invokeHolders(h Table, args *oaTableHoldersArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -8943,12 +10880,12 @@ func (d *TableDispatcher) invokeHolders(args *oaTableHoldersArguments) (payload 
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.resource/table@1", "Holders", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result HoldersResult
-	result, err = d.Handler.Holders(args.Resource, args.Fresh)
+	result, err = h.Holders(args.Resource, args.Fresh)
 	if err != nil {
 		return
 	}
@@ -8973,9 +10910,21 @@ func (d *TableDispatcher) invokeHolders(args *oaTableHoldersArguments) (payload 
 	return
 }
 
+// ParkedServiceMethod reads the untrusted envelope for local preflight. It
+// leaves transport negotiation and typed argument validation to the receiver.
+func ParkedServiceMethod(frame []byte) (service, method string, parked bool, err error) {
+	v, err := servicePayloadMode(frame, true)
+	if err != nil {
+		return "", "", false, err
+	}
+	return v.Service, v.Method, v.Park != nil, nil
+}
+
 type Leases interface {
 	AcquireFor(subject oaImported0, resource string, amount, waitMs int64) (AcquireResult, error)
 	Acquire(resource string, amount, waitMs int64) (AcquireResult, error)
+	AcquireRequest(request, resource string, amount, waitMs int64) (AcquireResult, error)
+	ObservePending(request string, revision, waitMs int64) (PendingAcquire, error)
 	AcquireFree(resource string, amount int64) (AcquireFreeResult, error)
 	Renew(lease string) (LeaseChangeResult, error)
 	Release(lease string) (LeaseChangeResult, error)
@@ -8983,6 +10932,9 @@ type Leases interface {
 	Answer(request string, answer YieldAnswer, reason string) (AnswerCallResult, error)
 	BindProcess(lease string, pid int64) (ProcessBindResult, error)
 	Label(lease, text string) (LeaseChangeResult, error)
+	AddBorrower(holding, borrowerLease, borrowerProgram string) (GroupChangeResult, error)
+	RemoveBorrower(holding, borrowerLease string) (GroupChangeResult, error)
+	YieldBorrowers(holding, reason string) (GroupChangeResult, error)
 }
 type LeasesTransport interface {
 	FrameExchanger
@@ -8991,8 +10943,28 @@ type LeasesClient struct{ transport LeasesTransport }
 
 func NewLeasesClient(t LeasesTransport) *LeasesClient { return &LeasesClient{transport: t} }
 
-type LeasesDispatcher struct{ Handler Leases }
+type LeasesDispatcher struct {
+	Handler Leases
+	// HandlerFor, when set, makes the handler of each call, under a context that
+	// ends when the caller's connection closes or its timeout_ms runs out
+	// (CallContext). It answers in place of Handler.
+	HandlerFor func(ctx context.Context) Leases
+	// ParkedObserve joins a validated local parked observation to its call.
+	ParkedObserve func(context.Context, *int64) (Leases, error)
+}
 
+func (d *LeasesDispatcher) handler(ctx context.Context, v *oaServiceFrame) (Leases, context.CancelFunc) {
+	if d.HandlerFor == nil {
+		return d.Handler, func() {}
+	}
+	ctx, cancel := callContext(ctx, v)
+	return d.HandlerFor(ctx), cancel
+}
+
+// WithContext returns a client that sends each call under ctx.
+func (c *LeasesClient) WithContext(ctx context.Context) *LeasesClient {
+	return &LeasesClient{transport: withContext(c.transport, ctx)}
+}
 func (d *LeasesDispatcher) RemoteMethodProfile(contract, method string) (string, bool) {
 	if contract == "abstraction.facade/endpoint@1" && method == "Describe" {
 		return "see", true
@@ -9008,6 +10980,10 @@ func (d *LeasesDispatcher) RemoteMethodProfile(contract, method string) (string,
 		return "local", true
 	case "Acquire":
 		return "local", true
+	case "AcquireRequest":
+		return "local", true
+	case "ObservePending":
+		return "local", true
 	case "AcquireFree":
 		return "local", true
 	case "Renew":
@@ -9021,6 +10997,12 @@ func (d *LeasesDispatcher) RemoteMethodProfile(contract, method string) (string,
 	case "BindProcess":
 		return "local", true
 	case "Label":
+		return "local", true
+	case "AddBorrower":
+		return "local", true
+	case "RemoveBorrower":
+		return "local", true
+	case "YieldBorrowers":
 		return "local", true
 	}
 	return "local", false
@@ -9042,7 +11024,7 @@ func (c *LeasesClient) AcquireFor(subject oaImported0, resource string, amount, 
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -9088,7 +11070,7 @@ func (c *LeasesClient) Acquire(resource string, amount, waitMs int64) (result Ac
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -9117,6 +11099,94 @@ func (c *LeasesClient) Acquire(resource string, amount, waitMs int64) (result Ac
 	result = decoded.Value
 	return
 }
+func (c *LeasesClient) AcquireRequest(request, resource string, amount, waitMs int64) (result AcquireResult, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	args := oaLeasesAcquireRequestArguments{Request: request, Resource: resource, Amount: amount, WaitMs: waitMs}
+	v := oaServiceFrame{Version: 1, Service: "abstraction.resource/leases@1", Method: "AcquireRequest", Arguments: Raw(encOALeasesAcquireRequestArguments(nil, &args, 1))}
+	frame := encOAServiceFrame(nil, &v, 0)
+	if _, err = servicePayload(frame); err != nil {
+		return
+	}
+	var response []byte
+	response, err = exchangeTimed(c.transport, frame, v)
+	if err != nil {
+		return
+	}
+	var payload Raw
+	payload, err = serviceResponse(response, v.Service, v.Method)
+	if err != nil {
+		return
+	}
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	var decoded *oaLeasesAcquireRequestResult
+	decoded, err = r.decodeOALeasesAcquireRequestResult()
+	if err != nil {
+		return
+	}
+	_ = decoded
+	r.ws()
+	if r.pos != len(r.buf) {
+		err = r.refuse("trailing_bytes")
+		return
+	}
+	if (decoded.Value.Outcome.String() == "acquired") != (decoded.Value.Lease != nil) {
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	result = decoded.Value
+	return
+}
+func (c *LeasesClient) ObservePending(request string, revision, waitMs int64) (result PendingAcquire, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	args := oaLeasesObservePendingArguments{Request: request, Revision: revision, WaitMs: waitMs}
+	v := oaServiceFrame{Version: 1, Service: "abstraction.resource/leases@1", Method: "ObservePending", Arguments: Raw(encOALeasesObservePendingArguments(nil, &args, 1))}
+	frame := encOAServiceFrame(nil, &v, 0)
+	if _, err = servicePayload(frame); err != nil {
+		return
+	}
+	var response []byte
+	response, err = exchangeTimed(c.transport, frame, v)
+	if err != nil {
+		return
+	}
+	var payload Raw
+	payload, err = serviceResponse(response, v.Service, v.Method)
+	if err != nil {
+		return
+	}
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	var decoded *oaLeasesObservePendingResult
+	decoded, err = r.decodeOALeasesObservePendingResult()
+	if err != nil {
+		return
+	}
+	_ = decoded
+	r.ws()
+	if r.pos != len(r.buf) {
+		err = r.refuse("trailing_bytes")
+		return
+	}
+	result = decoded.Value
+	return
+}
 func (c *LeasesClient) AcquireFree(resource string, amount int64) (result AcquireFreeResult, err error) {
 	defer func() {
 		if p := recover(); p != nil {
@@ -9134,7 +11204,7 @@ func (c *LeasesClient) AcquireFree(resource string, amount int64) (result Acquir
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -9180,7 +11250,7 @@ func (c *LeasesClient) Renew(lease string) (result LeaseChangeResult, err error)
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -9226,7 +11296,7 @@ func (c *LeasesClient) Release(lease string) (result LeaseChangeResult, err erro
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -9272,7 +11342,15 @@ func (c *LeasesClient) Observe(cursor string, waitMs int64) (result ObserveResul
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	if args.WaitMs == 30000 {
+		var expired bool
+		response, expired, err = exchangeParkedWait(c.transport, frame, v)
+		if expired && err == nil {
+			return ObserveResult{Outcome: ResourceCallOutcomeOk, Page: &YieldPage{Requests: []YieldRequest{}, Next: args.Cursor}}, nil
+		}
+	} else {
+		response, err = exchangeTimed(c.transport, frame, v)
+	}
 	if err != nil {
 		return
 	}
@@ -9318,7 +11396,7 @@ func (c *LeasesClient) Answer(request string, answer YieldAnswer, reason string)
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -9364,7 +11442,7 @@ func (c *LeasesClient) BindProcess(lease string, pid int64) (result ProcessBindR
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -9406,7 +11484,7 @@ func (c *LeasesClient) Label(lease, text string) (result LeaseChangeResult, err 
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -9430,6 +11508,132 @@ func (c *LeasesClient) Label(lease, text string) (result LeaseChangeResult, err 
 	}
 	if (decoded.Value.Outcome.String() == "ok") != (decoded.Value.Change != nil) {
 		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	result = decoded.Value
+	return
+}
+func (c *LeasesClient) AddBorrower(holding, borrowerLease, borrowerProgram string) (result GroupChangeResult, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	args := oaLeasesAddBorrowerArguments{Holding: holding, BorrowerLease: borrowerLease, BorrowerProgram: borrowerProgram}
+	v := oaServiceFrame{Version: 1, Service: "abstraction.resource/leases@1", Method: "AddBorrower", Arguments: Raw(encOALeasesAddBorrowerArguments(nil, &args, 1))}
+	frame := encOAServiceFrame(nil, &v, 0)
+	if _, err = servicePayload(frame); err != nil {
+		return
+	}
+	var response []byte
+	response, err = exchangeTimed(c.transport, frame, v)
+	if err != nil {
+		return
+	}
+	var payload Raw
+	payload, err = serviceResponse(response, v.Service, v.Method)
+	if err != nil {
+		return
+	}
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	var decoded *oaLeasesAddBorrowerResult
+	decoded, err = r.decodeOALeasesAddBorrowerResult()
+	if err != nil {
+		return
+	}
+	_ = decoded
+	r.ws()
+	if r.pos != len(r.buf) {
+		err = r.refuse("trailing_bytes")
+		return
+	}
+	result = decoded.Value
+	return
+}
+func (c *LeasesClient) RemoveBorrower(holding, borrowerLease string) (result GroupChangeResult, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	args := oaLeasesRemoveBorrowerArguments{Holding: holding, BorrowerLease: borrowerLease}
+	v := oaServiceFrame{Version: 1, Service: "abstraction.resource/leases@1", Method: "RemoveBorrower", Arguments: Raw(encOALeasesRemoveBorrowerArguments(nil, &args, 1))}
+	frame := encOAServiceFrame(nil, &v, 0)
+	if _, err = servicePayload(frame); err != nil {
+		return
+	}
+	var response []byte
+	response, err = exchangeTimed(c.transport, frame, v)
+	if err != nil {
+		return
+	}
+	var payload Raw
+	payload, err = serviceResponse(response, v.Service, v.Method)
+	if err != nil {
+		return
+	}
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	var decoded *oaLeasesRemoveBorrowerResult
+	decoded, err = r.decodeOALeasesRemoveBorrowerResult()
+	if err != nil {
+		return
+	}
+	_ = decoded
+	r.ws()
+	if r.pos != len(r.buf) {
+		err = r.refuse("trailing_bytes")
+		return
+	}
+	result = decoded.Value
+	return
+}
+func (c *LeasesClient) YieldBorrowers(holding, reason string) (result GroupChangeResult, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	args := oaLeasesYieldBorrowersArguments{Holding: holding, Reason: reason}
+	v := oaServiceFrame{Version: 1, Service: "abstraction.resource/leases@1", Method: "YieldBorrowers", Arguments: Raw(encOALeasesYieldBorrowersArguments(nil, &args, 1))}
+	frame := encOAServiceFrame(nil, &v, 0)
+	if _, err = servicePayload(frame); err != nil {
+		return
+	}
+	var response []byte
+	response, err = exchangeTimed(c.transport, frame, v)
+	if err != nil {
+		return
+	}
+	var payload Raw
+	payload, err = serviceResponse(response, v.Service, v.Method)
+	if err != nil {
+		return
+	}
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	var decoded *oaLeasesYieldBorrowersResult
+	decoded, err = r.decodeOALeasesYieldBorrowersResult()
+	if err != nil {
+		return
+	}
+	_ = decoded
+	r.ws()
+	if r.pos != len(r.buf) {
+		err = r.refuse("trailing_bytes")
 		return
 	}
 	result = decoded.Value
@@ -9464,7 +11668,7 @@ func (d *LeasesDispatcher) ServiceContract() string { return "abstraction.resour
 
 // DescribeServiceDefinitionHash is gen --hash over the canonical service definition.
 func (d *LeasesDispatcher) DescribeServiceDefinitionHash() string {
-	return "sha256:2682b6973624f5e54d5c01dce4719c4602bb8a4ba8a77df1364126194b4aa82f"
+	return "sha256:69c871b29c54fd03e8191c65e28dca1873f5dabaf15ae35c727fd21324db678e"
 }
 func (d *LeasesDispatcher) WriteFrame(frame []byte) error {
 	v, err := servicePayload(frame)
@@ -9478,6 +11682,10 @@ func (d *LeasesDispatcher) WriteFrame(frame []byte) error {
 	case "AcquireFor":
 		return DispatchError("wrong_mode")
 	case "Acquire":
+		return DispatchError("wrong_mode")
+	case "AcquireRequest":
+		return DispatchError("wrong_mode")
+	case "ObservePending":
 		return DispatchError("wrong_mode")
 	case "AcquireFree":
 		return DispatchError("wrong_mode")
@@ -9493,14 +11701,32 @@ func (d *LeasesDispatcher) WriteFrame(frame []byte) error {
 		return DispatchError("wrong_mode")
 	case "Label":
 		return DispatchError("wrong_mode")
+	case "AddBorrower":
+		return DispatchError("wrong_mode")
+	case "RemoveBorrower":
+		return DispatchError("wrong_mode")
+	case "YieldBorrowers":
+		return DispatchError("wrong_mode")
 	default:
 		return DispatchError("unknown_method")
 	}
 }
+
+// ExchangeFrame answers one request frame outside any transport call.
 func (d *LeasesDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
-	v, err := servicePayload(frame)
+	return d.ExchangeFrameContext(context.Background(), frame)
+}
+
+// ExchangeFrameContext answers one request frame. ctx is the transport's call
+// context, which ends when the caller's connection closes; HandlerFor's handler
+// runs under it, ending also at the caller's timeout_ms.
+func (d *LeasesDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error) {
+	v, err := servicePayloadMode(frame, d.ParkedObserve != nil)
 	if err != nil {
 		return nil, err
+	}
+	if v.Park != nil && (v.Service != "abstraction.resource/leases@1" || v.Method != "Observe") {
+		return nil, DispatchError("unknown_field")
 	}
 	if v.Service == EndpointContract {
 		return DescribeEndpoint(frame, "", "", d)
@@ -9523,7 +11749,9 @@ func (d *LeasesDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeAcquireFor(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeAcquireFor(h, args)
 		return serviceReply(v, payload, err)
 	case "Acquire":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -9536,7 +11764,39 @@ func (d *LeasesDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeAcquire(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeAcquire(h, args)
+		return serviceReply(v, payload, err)
+	case "AcquireRequest":
+		r := &reader{buf: []byte(v.Arguments), depth: 1}
+		r.ws()
+		args, err := r.decodeOALeasesAcquireRequestArguments()
+		if err != nil {
+			return serviceReply(v, "", err)
+		}
+		r.ws()
+		if r.pos != len(r.buf) {
+			return serviceReply(v, "", r.refuse("trailing_bytes"))
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeAcquireRequest(h, args)
+		return serviceReply(v, payload, err)
+	case "ObservePending":
+		r := &reader{buf: []byte(v.Arguments), depth: 1}
+		r.ws()
+		args, err := r.decodeOALeasesObservePendingArguments()
+		if err != nil {
+			return serviceReply(v, "", err)
+		}
+		r.ws()
+		if r.pos != len(r.buf) {
+			return serviceReply(v, "", r.refuse("trailing_bytes"))
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeObservePending(h, args)
 		return serviceReply(v, payload, err)
 	case "AcquireFree":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -9549,7 +11809,9 @@ func (d *LeasesDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeAcquireFree(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeAcquireFree(h, args)
 		return serviceReply(v, payload, err)
 	case "Renew":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -9562,7 +11824,9 @@ func (d *LeasesDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeRenew(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeRenew(h, args)
 		return serviceReply(v, payload, err)
 	case "Release":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -9575,7 +11839,9 @@ func (d *LeasesDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeRelease(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeRelease(h, args)
 		return serviceReply(v, payload, err)
 	case "Observe":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -9588,7 +11854,20 @@ func (d *LeasesDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeObserve(args)
+		if v.Park != nil {
+			if args.WaitMs != 30000 {
+				return serviceReply(v, "", DispatchError("bad_value"))
+			}
+			h, e := d.ParkedObserve(ctx, v.TimeoutMs)
+			if e != nil {
+				return serviceReply(v, "", e)
+			}
+			payload, err := d.invokeObserve(h, args)
+			return serviceReply(v, payload, err)
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeObserve(h, args)
 		return serviceReply(v, payload, err)
 	case "Answer":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -9601,7 +11880,9 @@ func (d *LeasesDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeAnswer(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeAnswer(h, args)
 		return serviceReply(v, payload, err)
 	case "BindProcess":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -9614,7 +11895,9 @@ func (d *LeasesDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeBindProcess(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeBindProcess(h, args)
 		return serviceReply(v, payload, err)
 	case "Label":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -9627,13 +11910,60 @@ func (d *LeasesDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeLabel(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeLabel(h, args)
+		return serviceReply(v, payload, err)
+	case "AddBorrower":
+		r := &reader{buf: []byte(v.Arguments), depth: 1}
+		r.ws()
+		args, err := r.decodeOALeasesAddBorrowerArguments()
+		if err != nil {
+			return serviceReply(v, "", err)
+		}
+		r.ws()
+		if r.pos != len(r.buf) {
+			return serviceReply(v, "", r.refuse("trailing_bytes"))
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeAddBorrower(h, args)
+		return serviceReply(v, payload, err)
+	case "RemoveBorrower":
+		r := &reader{buf: []byte(v.Arguments), depth: 1}
+		r.ws()
+		args, err := r.decodeOALeasesRemoveBorrowerArguments()
+		if err != nil {
+			return serviceReply(v, "", err)
+		}
+		r.ws()
+		if r.pos != len(r.buf) {
+			return serviceReply(v, "", r.refuse("trailing_bytes"))
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeRemoveBorrower(h, args)
+		return serviceReply(v, payload, err)
+	case "YieldBorrowers":
+		r := &reader{buf: []byte(v.Arguments), depth: 1}
+		r.ws()
+		args, err := r.decodeOALeasesYieldBorrowersArguments()
+		if err != nil {
+			return serviceReply(v, "", err)
+		}
+		r.ws()
+		if r.pos != len(r.buf) {
+			return serviceReply(v, "", r.refuse("trailing_bytes"))
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeYieldBorrowers(h, args)
 		return serviceReply(v, payload, err)
 	default:
 		return serviceReply(v, "", DispatchError("unknown_method"))
 	}
 }
-func (d *LeasesDispatcher) invokeAcquireFor(args *oaLeasesAcquireForArguments) (payload Raw, err error) {
+func (d *LeasesDispatcher) invokeAcquireFor(h Leases, args *oaLeasesAcquireForArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -9641,12 +11971,12 @@ func (d *LeasesDispatcher) invokeAcquireFor(args *oaLeasesAcquireForArguments) (
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.resource/leases@1", "AcquireFor", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result AcquireResult
-	result, err = d.Handler.AcquireFor(args.Subject, args.Resource, args.Amount, args.WaitMs)
+	result, err = h.AcquireFor(args.Subject, args.Resource, args.Amount, args.WaitMs)
 	if err != nil {
 		return
 	}
@@ -9670,7 +12000,7 @@ func (d *LeasesDispatcher) invokeAcquireFor(args *oaLeasesAcquireForArguments) (
 	}
 	return
 }
-func (d *LeasesDispatcher) invokeAcquire(args *oaLeasesAcquireArguments) (payload Raw, err error) {
+func (d *LeasesDispatcher) invokeAcquire(h Leases, args *oaLeasesAcquireArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -9678,12 +12008,12 @@ func (d *LeasesDispatcher) invokeAcquire(args *oaLeasesAcquireArguments) (payloa
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.resource/leases@1", "Acquire", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result AcquireResult
-	result, err = d.Handler.Acquire(args.Resource, args.Amount, args.WaitMs)
+	result, err = h.Acquire(args.Resource, args.Amount, args.WaitMs)
 	if err != nil {
 		return
 	}
@@ -9707,7 +12037,77 @@ func (d *LeasesDispatcher) invokeAcquire(args *oaLeasesAcquireArguments) (payloa
 	}
 	return
 }
-func (d *LeasesDispatcher) invokeAcquireFree(args *oaLeasesAcquireFreeArguments) (payload Raw, err error) {
+func (d *LeasesDispatcher) invokeAcquireRequest(h Leases, args *oaLeasesAcquireRequestArguments) (payload Raw, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			payload = ""
+			if _, ok := p.(*Refusal); ok {
+				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+			} else {
+				handlerPanic("abstraction.resource/leases@1", "AcquireRequest", p)
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
+			}
+		}
+	}()
+	var result AcquireResult
+	result, err = h.AcquireRequest(args.Request, args.Resource, args.Amount, args.WaitMs)
+	if err != nil {
+		return
+	}
+	if (result.Outcome.String() == "acquired") != (result.Lease != nil) {
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	value := oaLeasesAcquireRequestResult{Value: result}
+	payload = Raw(encOALeasesAcquireRequestResult(nil, &value, 1))
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	if _, e := r.decodeOALeasesAcquireRequestResult(); e != nil {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+	}
+	return
+}
+func (d *LeasesDispatcher) invokeObservePending(h Leases, args *oaLeasesObservePendingArguments) (payload Raw, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			payload = ""
+			if _, ok := p.(*Refusal); ok {
+				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+			} else {
+				handlerPanic("abstraction.resource/leases@1", "ObservePending", p)
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
+			}
+		}
+	}()
+	var result PendingAcquire
+	result, err = h.ObservePending(args.Request, args.Revision, args.WaitMs)
+	if err != nil {
+		return
+	}
+	value := oaLeasesObservePendingResult{Value: result}
+	payload = Raw(encOALeasesObservePendingResult(nil, &value, 1))
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	if _, e := r.decodeOALeasesObservePendingResult(); e != nil {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+	}
+	return
+}
+func (d *LeasesDispatcher) invokeAcquireFree(h Leases, args *oaLeasesAcquireFreeArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -9715,12 +12115,12 @@ func (d *LeasesDispatcher) invokeAcquireFree(args *oaLeasesAcquireFreeArguments)
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.resource/leases@1", "AcquireFree", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result AcquireFreeResult
-	result, err = d.Handler.AcquireFree(args.Resource, args.Amount)
+	result, err = h.AcquireFree(args.Resource, args.Amount)
 	if err != nil {
 		return
 	}
@@ -9744,7 +12144,7 @@ func (d *LeasesDispatcher) invokeAcquireFree(args *oaLeasesAcquireFreeArguments)
 	}
 	return
 }
-func (d *LeasesDispatcher) invokeRenew(args *oaLeasesRenewArguments) (payload Raw, err error) {
+func (d *LeasesDispatcher) invokeRenew(h Leases, args *oaLeasesRenewArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -9752,12 +12152,12 @@ func (d *LeasesDispatcher) invokeRenew(args *oaLeasesRenewArguments) (payload Ra
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.resource/leases@1", "Renew", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result LeaseChangeResult
-	result, err = d.Handler.Renew(args.Lease)
+	result, err = h.Renew(args.Lease)
 	if err != nil {
 		return
 	}
@@ -9781,7 +12181,7 @@ func (d *LeasesDispatcher) invokeRenew(args *oaLeasesRenewArguments) (payload Ra
 	}
 	return
 }
-func (d *LeasesDispatcher) invokeRelease(args *oaLeasesReleaseArguments) (payload Raw, err error) {
+func (d *LeasesDispatcher) invokeRelease(h Leases, args *oaLeasesReleaseArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -9789,12 +12189,12 @@ func (d *LeasesDispatcher) invokeRelease(args *oaLeasesReleaseArguments) (payloa
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.resource/leases@1", "Release", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result LeaseChangeResult
-	result, err = d.Handler.Release(args.Lease)
+	result, err = h.Release(args.Lease)
 	if err != nil {
 		return
 	}
@@ -9818,7 +12218,7 @@ func (d *LeasesDispatcher) invokeRelease(args *oaLeasesReleaseArguments) (payloa
 	}
 	return
 }
-func (d *LeasesDispatcher) invokeObserve(args *oaLeasesObserveArguments) (payload Raw, err error) {
+func (d *LeasesDispatcher) invokeObserve(h Leases, args *oaLeasesObserveArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -9826,12 +12226,12 @@ func (d *LeasesDispatcher) invokeObserve(args *oaLeasesObserveArguments) (payloa
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.resource/leases@1", "Observe", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result ObserveResult
-	result, err = d.Handler.Observe(args.Cursor, args.WaitMs)
+	result, err = h.Observe(args.Cursor, args.WaitMs)
 	if err != nil {
 		return
 	}
@@ -9855,7 +12255,7 @@ func (d *LeasesDispatcher) invokeObserve(args *oaLeasesObserveArguments) (payloa
 	}
 	return
 }
-func (d *LeasesDispatcher) invokeAnswer(args *oaLeasesAnswerArguments) (payload Raw, err error) {
+func (d *LeasesDispatcher) invokeAnswer(h Leases, args *oaLeasesAnswerArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -9863,12 +12263,12 @@ func (d *LeasesDispatcher) invokeAnswer(args *oaLeasesAnswerArguments) (payload 
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.resource/leases@1", "Answer", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result AnswerCallResult
-	result, err = d.Handler.Answer(args.Request, args.Answer, args.Reason)
+	result, err = h.Answer(args.Request, args.Answer, args.Reason)
 	if err != nil {
 		return
 	}
@@ -9892,7 +12292,7 @@ func (d *LeasesDispatcher) invokeAnswer(args *oaLeasesAnswerArguments) (payload 
 	}
 	return
 }
-func (d *LeasesDispatcher) invokeBindProcess(args *oaLeasesBindProcessArguments) (payload Raw, err error) {
+func (d *LeasesDispatcher) invokeBindProcess(h Leases, args *oaLeasesBindProcessArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -9900,12 +12300,12 @@ func (d *LeasesDispatcher) invokeBindProcess(args *oaLeasesBindProcessArguments)
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.resource/leases@1", "BindProcess", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result ProcessBindResult
-	result, err = d.Handler.BindProcess(args.Lease, args.PID)
+	result, err = h.BindProcess(args.Lease, args.PID)
 	if err != nil {
 		return
 	}
@@ -9925,7 +12325,7 @@ func (d *LeasesDispatcher) invokeBindProcess(args *oaLeasesBindProcessArguments)
 	}
 	return
 }
-func (d *LeasesDispatcher) invokeLabel(args *oaLeasesLabelArguments) (payload Raw, err error) {
+func (d *LeasesDispatcher) invokeLabel(h Leases, args *oaLeasesLabelArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -9933,12 +12333,12 @@ func (d *LeasesDispatcher) invokeLabel(args *oaLeasesLabelArguments) (payload Ra
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.resource/leases@1", "Label", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result LeaseChangeResult
-	result, err = d.Handler.Label(args.Lease, args.Text)
+	result, err = h.Label(args.Lease, args.Text)
 	if err != nil {
 		return
 	}
@@ -9951,6 +12351,105 @@ func (d *LeasesDispatcher) invokeLabel(args *oaLeasesLabelArguments) (payload Ra
 	r := &reader{buf: []byte(payload), depth: 1}
 	r.ws()
 	if _, e := r.decodeOALeasesLabelResult(); e != nil {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+	}
+	return
+}
+func (d *LeasesDispatcher) invokeAddBorrower(h Leases, args *oaLeasesAddBorrowerArguments) (payload Raw, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			payload = ""
+			if _, ok := p.(*Refusal); ok {
+				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+			} else {
+				handlerPanic("abstraction.resource/leases@1", "AddBorrower", p)
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
+			}
+		}
+	}()
+	var result GroupChangeResult
+	result, err = h.AddBorrower(args.Holding, args.BorrowerLease, args.BorrowerProgram)
+	if err != nil {
+		return
+	}
+	value := oaLeasesAddBorrowerResult{Value: result}
+	payload = Raw(encOALeasesAddBorrowerResult(nil, &value, 1))
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	if _, e := r.decodeOALeasesAddBorrowerResult(); e != nil {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+	}
+	return
+}
+func (d *LeasesDispatcher) invokeRemoveBorrower(h Leases, args *oaLeasesRemoveBorrowerArguments) (payload Raw, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			payload = ""
+			if _, ok := p.(*Refusal); ok {
+				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+			} else {
+				handlerPanic("abstraction.resource/leases@1", "RemoveBorrower", p)
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
+			}
+		}
+	}()
+	var result GroupChangeResult
+	result, err = h.RemoveBorrower(args.Holding, args.BorrowerLease)
+	if err != nil {
+		return
+	}
+	value := oaLeasesRemoveBorrowerResult{Value: result}
+	payload = Raw(encOALeasesRemoveBorrowerResult(nil, &value, 1))
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	if _, e := r.decodeOALeasesRemoveBorrowerResult(); e != nil {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+	}
+	return
+}
+func (d *LeasesDispatcher) invokeYieldBorrowers(h Leases, args *oaLeasesYieldBorrowersArguments) (payload Raw, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			payload = ""
+			if _, ok := p.(*Refusal); ok {
+				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+			} else {
+				handlerPanic("abstraction.resource/leases@1", "YieldBorrowers", p)
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
+			}
+		}
+	}()
+	var result GroupChangeResult
+	result, err = h.YieldBorrowers(args.Holding, args.Reason)
+	if err != nil {
+		return
+	}
+	value := oaLeasesYieldBorrowersResult{Value: result}
+	payload = Raw(encOALeasesYieldBorrowersResult(nil, &value, 1))
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	if _, e := r.decodeOALeasesYieldBorrowersResult(); e != nil {
 		payload = ""
 		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 		return
@@ -10006,6 +12505,11 @@ func EncodeAcquireResultAt(v *AcquireResult,depth int)[]byte{if depth<0||depth>=
 func EncodeAcquireResult(v *AcquireResult)[]byte{return append(EncodeAcquireResultAt(v,0),"\n"...)}
 func DecodeAcquireResult(in []byte)(*AcquireResult,error){v,n,e:=DecodeAcquireResultAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
 
+func DecodePendingAcquireAt(in []byte,depth,limit int)(*PendingAcquire,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodePendingAcquire();return v,r.pos,e}
+func EncodePendingAcquireAt(v *PendingAcquire,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encPendingAcquire(nil,v,depth);if _,_,e:=DecodePendingAcquireAt(out,depth,64);e!=nil{panic(e)};return out}
+func EncodePendingAcquire(v *PendingAcquire)[]byte{return append(EncodePendingAcquireAt(v,0),"\n"...)}
+func DecodePendingAcquire(in []byte)(*PendingAcquire,error){v,n,e:=DecodePendingAcquireAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
+
 func DecodeAcquireFreeResultAt(in []byte,depth,limit int)(*AcquireFreeResult,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeAcquireFreeResult();return v,r.pos,e}
 func EncodeAcquireFreeResultAt(v *AcquireFreeResult,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encAcquireFreeResult(nil,v,depth);if _,_,e:=DecodeAcquireFreeResultAt(out,depth,64);e!=nil{panic(e)};return out}
 func EncodeAcquireFreeResult(v *AcquireFreeResult)[]byte{return append(EncodeAcquireFreeResultAt(v,0),"\n"...)}
@@ -10050,3 +12554,8 @@ func DecodeProcessBindResultAt(in []byte,depth,limit int)(*ProcessBindResult,int
 func EncodeProcessBindResultAt(v *ProcessBindResult,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encProcessBindResult(nil,v,depth);if _,_,e:=DecodeProcessBindResultAt(out,depth,64);e!=nil{panic(e)};return out}
 func EncodeProcessBindResult(v *ProcessBindResult)[]byte{return append(EncodeProcessBindResultAt(v,0),"\n"...)}
 func DecodeProcessBindResult(in []byte)(*ProcessBindResult,error){v,n,e:=DecodeProcessBindResultAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
+
+func DecodeGroupChangeResultAt(in []byte,depth,limit int)(*GroupChangeResult,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeGroupChangeResult();return v,r.pos,e}
+func EncodeGroupChangeResultAt(v *GroupChangeResult,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encGroupChangeResult(nil,v,depth);if _,_,e:=DecodeGroupChangeResultAt(out,depth,64);e!=nil{panic(e)};return out}
+func EncodeGroupChangeResult(v *GroupChangeResult)[]byte{return append(EncodeGroupChangeResultAt(v,0),"\n"...)}
+func DecodeGroupChangeResult(in []byte)(*GroupChangeResult,error){v,n,e:=DecodeGroupChangeResultAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}

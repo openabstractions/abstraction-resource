@@ -20,7 +20,7 @@ type endedLoads struct {
 }
 
 func (l *endedLoads) prepare() (Component, error) {
-	return Component{Amount: 4096, Start: func() (Owned, error) {
+	return Component{Amount: 4096, Start: func(context.Context) (Owned, error) {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		for i, earlier := range l.owned {
@@ -38,7 +38,7 @@ func (l *endedLoads) prepare() (Component, error) {
 // to the holder.
 func (l *endedLoads) waitStarted(t *testing.T, h *Holder, n int) *gatedOwned {
 	t.Helper()
-	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(eventWait(t)); ; time.Sleep(time.Millisecond) {
 		l.mu.Lock()
 		var o *gatedOwned
 		if len(l.owned) >= n {
@@ -61,7 +61,7 @@ func refuseDuringReadiness(t *testing.T, h *Holder, leases *lifetimeLeases, o *g
 	leases.mu.Lock()
 	leases.refuse[lease] = true
 	leases.mu.Unlock()
-	within(t, "renew", time.Second, h.renew)
+	within(t, "renew", h.renew)
 	if !h.leaseEnded(lease) {
 		t.Fatalf("the refused renewal of %s was not recorded", lease)
 	}
@@ -86,7 +86,7 @@ func TestEnsureReloadsOnceWhenTheLeaseEndsDuringReadiness(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(eventWait(t)):
 		t.Fatal("Ensure did not return")
 	}
 	if lease, loaded := h.Snapshot("video"); !loaded || lease != "lease-2" {
@@ -119,7 +119,7 @@ func TestEnsureFailsWhenTheReloadedLeaseEndsToo(t *testing.T) {
 	var err error
 	select {
 	case err = <-ensured:
-	case <-time.After(2 * time.Second):
+	case <-time.After(eventWait(t)):
 		t.Fatal("Ensure did not return")
 	}
 	var failure *Failure

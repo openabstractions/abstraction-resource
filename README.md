@@ -2,21 +2,17 @@
 
 *For programs that hold a graphics card or memory, keep the machine awake, and
 operators who need to know who holds them, and for model servers that take
-or yield them. Example code is in [Read it](#read-it).*
+or yield them. The full example is in [Read it](#read-it).*
 
 Who holds graphics-card memory (a card, `card:0` is the first) and system
 memory on this machine, with [leases](https://openabstractions.github.io/reference.html#concept-resource.lease) that reserve an amount and requests
 to keep the machine awake.
 
-The current `keepawake` command is `go/cmd/keepawake` in this repository. It
-takes an `awake` lease through the resource client, renews until Ctrl-C, and
-releases on Ctrl-C. The caller needs `abstraction.resource/hold` on `awake`.
-The command under abstraction-rights remains a legacy compatibility entry point.
-
-**What's new here:** Programs sharing one graphics card see each other: one
-table says who holds how much, measured where the system can measure it, and a
-lease asks the holders OA can reach (OA lease holders and the engines OA can
-unload) to give memory back before a request is refused.
+**What's new here:** Every model runtime reports its own memory and calls the
+card empty while another process holds 22 GB of it. One table says who holds
+how much, measured where the system can measure it, and a lease asks the
+holders OA can reach (OA lease holders and the engines OA can unload) to give
+memory back before a request is refused.
 
 One table of every hold of a scarce resource on this machine, with the program
 that holds it, the account it runs as, how much, and [whether an instrument measured that amount or its holder claimed it](https://openabstractions.github.io/reference.html#concept-resource.measurement-evidence).
@@ -27,11 +23,6 @@ that holds it, the account it runs as, how much, and [whether an instrument meas
     verified  dwm                                                          1.24 GiB
     claimed   host:lmstudio   detail=gemma-4-26b-a4b-it-ultra-uncensored-heretic
 
-Every model runtime on this machine reports its own memory and calls the card
-empty while another process holds 22 GB of it. Three instruments gave three
-answers at one instant and two were wrong by tens of gigabytes
-(`research/resources/MEASUREMENT-2026-09-22.md`). The table is the one place
-that answers the whole device.
 
 ## What it is
 
@@ -44,16 +35,11 @@ sums them.
 machine can report; `Holders(resource, fresh)` returns the rows. `fresh` reads
 the instrument again; otherwise the last sample within its age bound stands.
 
-A **verified** row is a process an instrument measured, attributed to a program
-and an account through the same evidence rights uses: the absolute image path
-read through a process handle, and the process token's owner. A process this
-account cannot open keeps its process image name and an empty account.
-
-A **claimed** row is what a holder or its server adapter says it holds. LM
-Studio reports which model is loaded and no byte figure at all, on any
-endpoint, so a resident model is a claim with a `detail` and no amount. A
-claimed row's amount is 0 unless the row is a lease, in which case it is the
-grant the service wrote. `held` sums the verified rows only.
+A **verified** row is attributed to a program and an account through the same
+evidence rights uses: the absolute image path read through a process handle,
+and the process token's owner. A process this account cannot open keeps its
+process image name and an empty account. A **claimed** row such as the one above
+names a loaded model in `detail` and carries no byte figure.
 
 `capacity` is 0 where the instrument cannot say, which is the case on a
 shared-memory adapter whose pool is the machine's own RAM.
@@ -86,15 +72,16 @@ addressed to it and `Answer` to say `yielded` or `refused(reason)`. Its
 `yielded` is confirmed against the instrument too.
 
 These reservations live in the runtime's state, so a restart keeps them, and one nobody
-renews by `renew_by` ends. Every ask, yield and refusal is a record with the
-asker, the holder, the bytes and the time, read with
-`openabstractions resources audit`.
+renews by `renew_by` ends. Every ask, yield and refusal is a record in the
+runtime's log with the asker, the holder, the bytes and the time.
 
 A holder labels its own lease with `Label`, as `<app>: <model>`; the provider
-kit's holder does it at each grant. The audit's `label`, `freed` and
-`foreign` records are the person's Memory record: who labelled what, which
+kit's holder does it at each grant. The `resource.label`, `resource.freed`
+and `resource.foreign` records are the person's Memory record: who labelled what, which
 lease gave how many bytes to whom, and which program outside OA held the
-memory a refused load needed (CONTRACT.md RES-L10).
+memory a refused load needed (CONTRACT.md RES-L10). The programs, leases,
+labels and amounts in them are private log values, which reach the runtime and
+the person's own log viewer alone.
 
 A [lease](https://openabstractions.github.io/reference.html#concept-resource.lease) of `awake` acquired through `Acquire` lives until released or its
 `renew_by` deadline passes. Its rule is `abstraction.resource/hold` on
@@ -107,15 +94,13 @@ for that connection's lifetime and record the hold in the resource table
 exits or is killed. A table record alone does not prove a platform request:
 the composition must supply the native wake mechanism.
 
-## What it is not
+## Scope
 
-It holds nothing, loads nothing and evicts nothing of its own. Reading the
-table changes the machine in no way. `leases@1` asks a holder to yield and
-records the answer; it kills nothing, boosts nothing and schedules no compute.
-
-It is not a model catalogue. Which models exist here and which server serves
-them is `abstraction.router/router@1`, which reads this table for its
-residency answer rather than measuring anything itself.
+Reading the table leaves the machine unchanged. `leases@1` asks a holder to
+yield and records the answer; it loads, evicts and schedules nothing of its
+own. Which models exist here and which server serves them is
+`abstraction.router/router@1`, which reads this table for its residency
+answer.
 
 ## Words
 
@@ -130,15 +115,13 @@ residency answer rather than measuring anything itself.
 | **lease** | a grant of a resource to a program, asked back on demand |
 | **foreign memory** | a verified row no lease covers: a program without OA's integration, measured and never asked to yield |
 
-[CONTRACT.md](CONTRACT.md) holds the rules: RES-T1 to RES-T6 for the table,
-RES-L1 to RES-L8 for the leases, RES-A1 for the wake lease and RES-G1 to
-RES-G7 for GPU faults.
+[CONTRACT.md](CONTRACT.md) holds the rules: RES-T for the table, RES-L for
+the leases, RES-A1 for the wake lease and RES-G for GPU faults.
 
 ## Rights
 
 Reading other programs' rows needs `abstraction.resource/table.read` on
-resource `account`. A program with no rule reads its own rows, which is the
-rule and not an omission: an application may always see what it holds.
+resource `account`. A program with no rule reads its own rows.
 `capacity`, `held` and `observed` describe the machine and name no program, so
 every caller reads them.
 
@@ -153,16 +136,10 @@ denying it is how a person keeps one app's memory where it is.
 ## The instruments
 
 **Windows.** `\GPU Process Memory(*)\Total Committed`, one figure per process,
-per adapter LUID, summed over the LUIDs a process touches. The 2026-09-22 APU
-measurement found this counter avoided double-counting Dedicated Usage. A later
-read found `Total Committed` differed from `Local Usage + Non Local Usage` on
-the same APU; the instrument uses the reported counter directly and makes no
-cross-counter identity claim. It is read twice per query: the first collect
-after opening a fresh query enumerates instances and returns partial data.
-One such first read reported the process holding a 24 GB model as holding
-2.81 GB. Rows under 256 MiB are left out,
-because every desktop process on a shared-memory machine holds a little and a
-table of ninety rows answers nobody's question.
+per adapter LUID, summed over the LUIDs a process touches, used as reported.
+It is read twice per query, because the first collect after opening a fresh
+query enumerates instances and returns partial data. Rows under 256 MiB are
+left out.
 
 **Linux.** `/proc/<pid>/fdinfo`, walked per process for the files this
 account can read. Each process's `drm-resident-vram` is summed after its fds
@@ -172,17 +149,13 @@ VRAM is a carve-out of system memory — travels in `detail`. A process whose
 `/proc/<pid>/exe` this account cannot read keeps its `comm` and an empty
 account, the same fallback the Windows counters take for a process handle
 that will not open. The same 256 MiB row threshold applies.
-
-Checked on this machine's WSL (`wsl -- ls /dev/dri`): the device does not
-exist, so there is no DRM fdinfo here to read live; the instrument is
-untested against a running kernel and stands on the synthetic-tree tests in
-`go/instrument/fdinfo_test.go` alone.
+The Linux instrument is tested against synthetic trees
+(`go/instrument/fdinfo_test.go`) only.
 
 **macOS.** `metal-working-set`. It measures no holder, so every row is
 claimed. `card:0`'s capacity is the Metal device's recommended working-set size
 (`MTLDevice.recommendedMaxWorkingSetSize`), read through the in-house
-Objective-C binding in `go/instrument/metal_native_darwin.m`. On an M5 Pro
-with 48 GiB it is 40,200,896,512 bytes. The card stays carved from memory,
+Objective-C binding in `go/instrument/metal_native_darwin.m`. The card stays carved from memory,
 so card and memory leases count against each other. A build without cgo
 reads no working set and the card's pool is the machine's memory.
 
@@ -226,7 +199,7 @@ Bindings for Go, Python, C++, Rust and JavaScript are generated from
 
 The shared `rights.Subject` used by `AcquireFor` comes from the published Rights
 packages: Go `github.com/openabstractions/abstraction-rights/go`, Python
-`abstraction-rights-protocol`, JavaScript `@openabstractions/rights`, Rust
+`abstraction-rights`, JavaScript `@openabstractions/rights`, Rust
 `abstraction-rights-api`, and C++ CMake package `abstraction_rights` with target
 `abstraction::rights_client`. The package manifests declare these dependencies;
 the generated bindings retain the shared subject type.
@@ -234,9 +207,13 @@ the generated bindings retain the shared subject type.
 ## Status
 
 **Published.** The public `abstraction-resource` repository carries the Go
-module's release tags; `abstraction-provider-kit` requires `go v0.2.1`, and
+module's release tags;
 `go get github.com/openabstractions/abstraction-resource/go@latest` fetches the
-newest. The contracts began as drafts of 2026-09-22.
+newest.
+
+`go/cmd/keepawake` takes an `awake` lease through the resource client, renews
+until Ctrl-C, and releases on Ctrl-C. The caller needs
+`abstraction.resource/hold` on `awake`.
 
 <!-- BEGIN GENERATED PERMISSION DEFINITIONS -->
 
@@ -249,6 +226,7 @@ This reference records compiled receiving support; RIGHTS.json names the compila
 | Action | Resource profile | Owning operations | First-use targets | Compiled receiver |
 |---|---|---|---|---|
 | `abstraction.resource/hold` | `abstraction.rights/legacy-exact-string@1` | `abstraction.resource/leases@1#Acquire`, `abstraction.resource/leases@1#AcquireFree` | `none` | served in compiled context |
+| `abstraction.resource/lend` | `abstraction.rights/legacy-exact-string@1` | `abstraction.resource/leases@1#AddBorrower`, `abstraction.resource/leases@1#RemoveBorrower`, `abstraction.resource/leases@1#YieldBorrowers` | `none` | served in compiled context |
 | `abstraction.resource/table.read` | `abstraction.rights/legacy-exact-string@1` | `abstraction.resource/table@1#Holders` | `none` | served in compiled context |
 | `abstraction.resource/yield` | `abstraction.rights/legacy-exact-string@1` | `abstraction.resource/leases@1#Acquire` | `none` | served in compiled context |
 

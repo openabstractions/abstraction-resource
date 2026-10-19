@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstraction-identity/listen"
 	"os"
 	"os/signal"
 	"strings"
@@ -14,14 +15,18 @@ import (
 const name = "keepawake"
 
 func main() {
-	endpoint := flag.String("endpoint", resource.DefaultEndpoint(), "where the resource service listens")
+	endpoint := flag.String("endpoint", "", "where the resource service listens (default: the one the runtime names, else the installed one)")
 	flag.String("state", "", "legacy registration state (unused)")
 	flag.Parse()
 	why := strings.Join(flag.Args(), " ")
 	if why == "" {
 		why = "asked to at the command line"
 	}
-	lease, err := (wake.Holder{Client: resource.New(*endpoint)}).Hold(name, why)
+	holder := wake.Holder{}
+	if *endpoint != "" {
+		holder.Client = resource.NewWithTransport(listen.FrameClient{Endpoint: *endpoint})
+	}
+	lease, err := holder.Hold(name, why)
 	if err != nil {
 		fail("%v", err)
 	}

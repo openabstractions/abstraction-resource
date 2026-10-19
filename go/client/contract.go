@@ -46,12 +46,41 @@ const EvidenceClaimed = wire.EvidenceClaimed
 func EvidenceValues() []Evidence                 { return wire.EvidenceValues() }
 func ParseEvidence(word string) (Evidence, bool) { return wire.ParseEvidence(word) }
 
+type GroupChangeOutcome = wire.GroupChangeOutcome
+
+const GroupChangeOutcomeApplied = wire.GroupChangeOutcomeApplied
+const GroupChangeOutcomeUnknownLease = wire.GroupChangeOutcomeUnknownLease
+const GroupChangeOutcomeNotPermitted = wire.GroupChangeOutcomeNotPermitted
+const GroupChangeOutcomeOtherPool = wire.GroupChangeOutcomeOtherPool
+const GroupChangeOutcomeFull = wire.GroupChangeOutcomeFull
+const GroupChangeOutcomeInvalid = wire.GroupChangeOutcomeInvalid
+const GroupChangeOutcomeUnavailable = wire.GroupChangeOutcomeUnavailable
+const GroupChangeOutcomeForbidden = wire.GroupChangeOutcomeForbidden
+
+func GroupChangeOutcomeValues() []GroupChangeOutcome { return wire.GroupChangeOutcomeValues() }
+func ParseGroupChangeOutcome(word string) (GroupChangeOutcome, bool) {
+	return wire.ParseGroupChangeOutcome(word)
+}
+
+type GroupChangeResult = wire.GroupChangeResult
 type Holder = wire.Holder
 
 var KnownResources = wire.KnownResources
 
 type Lease = wire.Lease
 type LeaseChange = wire.LeaseChange
+type PendingAcquire = wire.PendingAcquire
+type PendingOutcome = wire.PendingOutcome
+
+const PendingOutcomeWaiting = wire.PendingOutcomeWaiting
+const PendingOutcomeNone = wire.PendingOutcomeNone
+const PendingOutcomeInvalid = wire.PendingOutcomeInvalid
+const PendingOutcomeForbidden = wire.PendingOutcomeForbidden
+const PendingOutcomeUnavailable = wire.PendingOutcomeUnavailable
+
+func PendingOutcomeValues() []PendingOutcome                 { return wire.PendingOutcomeValues() }
+func ParsePendingOutcome(word string) (PendingOutcome, bool) { return wire.ParsePendingOutcome(word) }
+
 type ProcessBindOutcome = wire.ProcessBindOutcome
 
 const ProcessBindOutcomeBound = wire.ProcessBindOutcomeBound

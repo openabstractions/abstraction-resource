@@ -75,6 +75,7 @@ func TestAcquireForKeepsAppsSeparateThroughRevocationAndFinalRelease(t *testing.
 	if changed, e := c.Release(second.Lease.ID); e != nil || !changed.Applied {
 		t.Fatal(changed, e)
 	}
+	awaitFixtureWake(t, book)
 	if taken, released := system.counts(); taken != 1 || released != 1 {
 		t.Fatal(taken, released)
 	}
@@ -84,23 +85,51 @@ func TestAcquireForKeepsAppsSeparateThroughRevocationAndFinalRelease(t *testing.
 }
 
 func TestAcquireForRefusesOrdinaryCallerCrossAccountAndUngrantableSubject(t *testing.T) {
-	me, _ := identity.Self()
-	account, _ := me.Account()
-	book := cardBook(t, card(120*gib), BookOptions{Standing: func(context.Context, Subject, string, string) error { return errors.New("not granted") }})
-	ordinary := servedWithLeases(t, book.table, book)
-	s := rights.Subject{Account: account, Program: filepath.Join(t.TempDir(), "app.exe")}
-	r, err := ordinary.AcquireForContext(context.Background(), s, ResourceAwake, 0, 0)
-	if err != nil || r.Outcome != wire.AcquireOutcomeNotPermitted {
-		t.Fatal(r, err)
+	me, err := identity.Self()
+	if err != nil {
+		t.Fatal(err)
 	}
-	c := serve(t, book.table, permitGate, book, func(context.Context, *identity.Peer, string, string) bool { return true })
-	for _, subject := range []rights.Subject{{Account: "another-account", Program: s.Program}, s} {
-		r, err = c.AcquireForContext(context.Background(), subject, ResourceAwake, 0, 0)
-		if err != nil || r.Outcome != wire.AcquireOutcomeNotPermitted {
-			t.Fatal(r, err)
-		}
+	account, err := me.Account()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(book.Leases()) != 0 {
-		t.Fatal("an assertion granted a lease")
+	for _, tc := range []struct {
+		name         string
+		account      string
+		designated   bool
+		denyStanding bool
+		wantChecks   int32
+	}{
+		{name: "ordinary caller", account: account},
+		{name: "cross account", account: "another-account", designated: true},
+		{name: "ungranted subject", account: account, designated: true, denyStanding: true, wantChecks: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Each Host owns its Book until Serve has joined.
+			var checks atomic.Int32
+			book := cardBook(t, card(120*gib), BookOptions{Standing: func(context.Context, Subject, string, string) error {
+				checks.Add(1)
+				if tc.denyStanding {
+					return errors.New("not granted")
+				}
+				return nil
+			}})
+			var enforcer func(context.Context, *identity.Peer, string, string) bool
+			if tc.designated {
+				enforcer = func(context.Context, *identity.Peer, string, string) bool { return true }
+			}
+			c := serve(t, book.table, permitGate, book, enforcer)
+			subject := rights.Subject{Account: tc.account, Program: filepath.Join(t.TempDir(), "app.exe")}
+			r, err := c.AcquireForContext(context.Background(), subject, ResourceAwake, 0, 0)
+			if err != nil || r.Outcome != wire.AcquireOutcomeNotPermitted || r.Lease != nil || len(r.Asked) != 0 {
+				t.Fatalf("expected a typed refusal with no lease or yield, got %+v and %v", r, err)
+			}
+			if got := checks.Load(); got != tc.wantChecks {
+				t.Fatalf("standing decisions = %d, want %d", got, tc.wantChecks)
+			}
+			if len(book.Leases()) != 0 {
+				t.Fatal("an assertion granted a lease")
+			}
+		})
 	}
 }

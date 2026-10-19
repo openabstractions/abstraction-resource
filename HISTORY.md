@@ -353,3 +353,17 @@ audit gained the `label`, `freed` and `foreign` records the Panel's Memory
 view reads (RES-L10). The app whose load foreign memory blocks reads a
 sentence naming no other program; the provider's log keeps the one that
 does.
+
+## 2026-11-26: a busy holder answers the reason word busy:request
+
+Ruling 49.6 (FAILURES-KEEP-THEIR-CAUSE). A holder whose component a request
+still uses refuses a yield with the reason word `busy:request`, and `asked`
+records `refused: busy:request`. The book records the earlier sentence
+`component has an active request` as the same word, and an asker reads one
+word from holders of either age. The provider kit's acquire reads that exact
+answer and asks again for as long as its caller's context lasts; the fixed
+count of ten re-asks is gone, and each ask's wait ends by the caller's
+deadline (RES-L3). `AcquireResult` is a closed record of the published
+`leases@1`, and CONV-V1 keeps it from gaining a member. The reason field,
+`retry_after_ms` and the queued grant come with `leases@2`
+(ticket W1-05a).

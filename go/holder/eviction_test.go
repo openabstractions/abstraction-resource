@@ -24,7 +24,7 @@ func (m *machine) holderWith(t *testing.T, program string, opts Options) *Holder
 		opts.Wait = 20 * time.Second
 	}
 	if opts.YieldWait == 0 {
-		opts.YieldWait = 20 * time.Second
+		opts.YieldWait = testYieldWait
 	}
 	h, err := New(opts)
 	if err != nil {
@@ -42,8 +42,29 @@ func fixed(m *machine, name, program string, amount int64) func() (Component, er
 	}
 }
 
-func ensureWithin(t *testing.T, h *Holder, name string, load func() (Component, error), bound time.Duration) {
+// eventWait bounds a wait for an event the test itself caused: a second
+// before the test's deadline, and at most a minute. Under load a goroutine
+// can take seconds to run, so a fixed short bound fails a correct holder.
+func eventWait(t *testing.T) time.Duration {
 	t.Helper()
+	bound := time.Minute
+	if deadline, ok := t.Deadline(); ok {
+		bound = min(bound, time.Until(deadline)-time.Second)
+	}
+	return bound
+}
+
+// testYieldWait is the YieldWait of every holder these tests run.
+const testYieldWait = 20 * time.Second
+
+// ensureByYield loads name on h and fails unless the load completes before a
+// yield of testYieldWait would have been refused. A yield at once or at the
+// next turn boundary ends well inside it; a holder that waited its YieldWait
+// out answers refused and the load fails. The bound is the product's
+// YieldWait, capped by eventWait.
+func ensureByYield(t *testing.T, h *Holder, name string, load func() (Component, error)) {
+	t.Helper()
+	bound := min(testYieldWait, eventWait(t))
 	done := make(chan error, 1)
 	go func() { done <- h.Ensure(context.Background(), name, load) }()
 	select {
@@ -69,7 +90,7 @@ func TestAnIdleSiblingGivesWayForTheNextModel(t *testing.T) {
 	if err := pictures.Ensure(context.Background(), "klein", fixed(m, "klein", picturesProgram, 20*g)); err != nil {
 		t.Fatal(err)
 	}
-	ensureWithin(t, pictures, "z-image", fixed(m, "z-image", picturesProgram, 31*g), 5*time.Second)
+	ensureByYield(t, pictures, "z-image", fixed(m, "z-image", picturesProgram, 31*g))
 	if _, loaded := pictures.Snapshot("klein"); loaded {
 		t.Fatal("the idle Klein set stayed resident although Z-Image needed its room")
 	}
@@ -90,7 +111,7 @@ func TestAnIdleChatModelYieldsAtOnceForAPicture(t *testing.T) {
 	if err := chat.Ensure(context.Background(), "qwen", fixed(m, "qwen", chatProgram, 36*g)); err != nil {
 		t.Fatal(err)
 	}
-	ensureWithin(t, pictures, "z-image", fixed(m, "z-image", picturesProgram, 31*g), 3*time.Second)
+	ensureByYield(t, pictures, "z-image", fixed(m, "z-image", picturesProgram, 31*g))
 	if _, loaded := chat.Snapshot("qwen"); loaded {
 		t.Fatal("the idle chat model did not yield")
 	}
@@ -111,9 +132,9 @@ func TestABusyChatYieldsAtItsNextTurnBoundary(t *testing.T) {
 	pictures := m.holderWith(t, picturesProgram, Options{})
 	var size atomic.Int64
 	chatLoad := func() (Component, error) {
-		at := func(amount int64) func() (Owned, error) {
+		at := func(amount int64) func(context.Context) (Owned, error) {
 			start := m.start("qwen", chatProgram, amount)
-			return func() (Owned, error) { size.Store(amount); return start() }
+			return func(ctx context.Context) (Owned, error) { size.Store(amount); return start(ctx) }
 		}
 		return Component{Amount: 50 * g, Start: at(50 * g), Smaller: []Component{{Amount: 30 * g, Start: at(30 * g)}}}, nil
 	}
@@ -146,7 +167,7 @@ func TestABusyChatYieldsAtItsNextTurnBoundary(t *testing.T) {
 			}
 		}
 	}()
-	ensureWithin(t, pictures, "z-image", fixed(m, "z-image", picturesProgram, 31*g), 5*time.Second)
+	ensureByYield(t, pictures, "z-image", fixed(m, "z-image", picturesProgram, 31*g))
 	close(stop)
 	if err := <-turns; err != nil {
 		t.Fatalf("a chat turn failed: %v", err)

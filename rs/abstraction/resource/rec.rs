@@ -248,6 +248,62 @@ impl ::std::cmp::PartialEq<&str> for AcquireOutcome {
     }
 }
 
+/// The closed vocabulary PendingOutcome. A reader refuses a name it does not list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum PendingOutcome {
+    Waiting,
+    None,
+    Invalid,
+    Forbidden,
+    Unavailable,
+}
+
+impl PendingOutcome {
+    /// Every member, in declaration order.
+    pub const ALL: [Self; 5] = [Self::Waiting, Self::None, Self::Invalid, Self::Forbidden, Self::Unavailable];
+
+    /// The member's name on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::None => "none",
+            Self::Invalid => "invalid",
+            Self::Forbidden => "forbidden",
+            Self::Unavailable => "unavailable",
+        }
+    }
+
+    /// The member a wire name spells, or `None` for a name this vocabulary refuses.
+    pub fn from_wire(name: &str) -> ::std::option::Option<Self> {
+        match name {
+            "waiting" => Some(Self::Waiting),
+            "none" => Some(Self::None),
+            "invalid" => Some(Self::Invalid),
+            "forbidden" => Some(Self::Forbidden),
+            "unavailable" => Some(Self::Unavailable),
+            _ => None,
+        }
+    }
+}
+
+impl ::std::fmt::Display for PendingOutcome {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl ::std::cmp::PartialEq<str> for PendingOutcome {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl ::std::cmp::PartialEq<&str> for PendingOutcome {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
 /// The closed vocabulary AcquireFreeOutcome. A reader refuses a name it does not list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum AcquireFreeOutcome {
@@ -416,6 +472,71 @@ impl ::std::cmp::PartialEq<&str> for ProcessBindOutcome {
     }
 }
 
+/// The closed vocabulary GroupChangeOutcome. A reader refuses a name it does not list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum GroupChangeOutcome {
+    Applied,
+    UnknownLease,
+    NotPermitted,
+    OtherPool,
+    Full,
+    Invalid,
+    Unavailable,
+    Forbidden,
+}
+
+impl GroupChangeOutcome {
+    /// Every member, in declaration order.
+    pub const ALL: [Self; 8] = [Self::Applied, Self::UnknownLease, Self::NotPermitted, Self::OtherPool, Self::Full, Self::Invalid, Self::Unavailable, Self::Forbidden];
+
+    /// The member's name on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Applied => "applied",
+            Self::UnknownLease => "unknown_lease",
+            Self::NotPermitted => "not_permitted",
+            Self::OtherPool => "other_pool",
+            Self::Full => "full",
+            Self::Invalid => "invalid",
+            Self::Unavailable => "unavailable",
+            Self::Forbidden => "forbidden",
+        }
+    }
+
+    /// The member a wire name spells, or `None` for a name this vocabulary refuses.
+    pub fn from_wire(name: &str) -> ::std::option::Option<Self> {
+        match name {
+            "applied" => Some(Self::Applied),
+            "unknown_lease" => Some(Self::UnknownLease),
+            "not_permitted" => Some(Self::NotPermitted),
+            "other_pool" => Some(Self::OtherPool),
+            "full" => Some(Self::Full),
+            "invalid" => Some(Self::Invalid),
+            "unavailable" => Some(Self::Unavailable),
+            "forbidden" => Some(Self::Forbidden),
+            _ => None,
+        }
+    }
+}
+
+impl ::std::fmt::Display for GroupChangeOutcome {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl ::std::cmp::PartialEq<str> for GroupChangeOutcome {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl ::std::cmp::PartialEq<&str> for GroupChangeOutcome {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
 /// Names of the open vocabulary ServiceErrorCode. A reader keeps a name it has never heard
 /// of, so fields carry `String` and a match needs an arm for the rest.
 pub mod service_error_code {
@@ -524,6 +645,18 @@ pub struct AcquireResult {
     pub asked: ::std::vec::Vec<YieldRecord>,
 }
 
+/// The bound caller's own pending AcquireRequest. waiting carries the request's
+/// current word and revision. none means no request with that key is pending
+/// for the caller: it never began, it ended, or another caller made it. A
+/// request that ends while observed answers none with its revision advanced.
+/// Other outcomes carry an empty word and revision 0.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingAcquire {
+    pub outcome: PendingOutcome,
+    pub word: ::std::string::String,
+    pub revision: i64,
+}
+
 /// lease is present exactly for acquired. asked is always empty: AcquireFree
 /// asks nobody to yield. Its outcomes belong to this new method; Acquire
 /// retains its published closed vocabulary.
@@ -593,6 +726,14 @@ pub struct ProcessBindResult {
     pub outcome: ProcessBindOutcome,
 }
 
+/// borrowers is the group's borrower count after the change; for
+/// YieldBorrowers, the number of borrowers asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupChangeResult {
+    pub outcome: GroupChangeOutcome,
+    pub borrowers: i64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct OATableResourcesArguments {
 }
@@ -615,6 +756,21 @@ struct OALeasesAcquireForArguments {
 struct OALeasesAcquireArguments {
     resource: ::std::string::String,
     amount: i64,
+    wait_ms: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OALeasesAcquireRequestArguments {
+    request: ::std::string::String,
+    resource: ::std::string::String,
+    amount: i64,
+    wait_ms: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OALeasesObservePendingArguments {
+    request: ::std::string::String,
+    revision: i64,
     wait_ms: i64,
 }
 
@@ -660,11 +816,31 @@ struct OALeasesLabelArguments {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OALeasesAddBorrowerArguments {
+    holding: ::std::string::String,
+    borrower_lease: ::std::string::String,
+    borrower_program: ::std::string::String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OALeasesRemoveBorrowerArguments {
+    holding: ::std::string::String,
+    borrower_lease: ::std::string::String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OALeasesYieldBorrowersArguments {
+    holding: ::std::string::String,
+    reason: ::std::string::String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct OAServiceFrame {
     version: i32,
     service: ::std::string::String,
     method: ::std::string::String,
     arguments: Raw,
+    timeout_ms: ::std::option::Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -703,6 +879,16 @@ struct OALeasesAcquireResult {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct OALeasesAcquireRequestResult {
+    value: AcquireResult,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OALeasesObservePendingResult {
+    value: PendingAcquire,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct OALeasesAcquireFreeResult {
     value: AcquireFreeResult,
 }
@@ -735,6 +921,21 @@ struct OALeasesBindProcessResult {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OALeasesLabelResult {
     value: LeaseChangeResult,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OALeasesAddBorrowerResult {
+    value: GroupChangeResult,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OALeasesRemoveBorrowerResult {
+    value: GroupChangeResult,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OALeasesYieldBorrowersResult {
+    value: GroupChangeResult,
 }
 
 fn enc_holder(out: &mut ::std::vec::Vec<u8>, v: &Holder, depth: i32) {
@@ -991,6 +1192,34 @@ fn enc_acquire_result(out: &mut ::std::vec::Vec<u8>, v: &AcquireResult, depth: i
     out.push(b'}');
 }
 
+fn enc_pending_acquire(out: &mut ::std::vec::Vec<u8>, v: &PendingAcquire, depth: i32) {
+    let n = v.word.len();
+    if n > 128 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.word.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if !(0..=9223372036854775807).contains(&v.revision) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "outcome");
+    out.extend_from_slice(b": ");
+    esc(out, v.outcome.as_str());
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "word");
+    out.extend_from_slice(b": ");
+    esc(out, &v.word);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "revision");
+    out.extend_from_slice(b": ");
+    num(out, v.revision);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
 fn enc_acquire_free_result(out: &mut ::std::vec::Vec<u8>, v: &AcquireFreeResult, depth: i32) {
     out.push(b'{');
     out.push(b'\n');
@@ -1181,6 +1410,25 @@ fn enc_process_bind_result(out: &mut ::std::vec::Vec<u8>, v: &ProcessBindResult,
     out.push(b'}');
 }
 
+fn enc_group_change_result(out: &mut ::std::vec::Vec<u8>, v: &GroupChangeResult, depth: i32) {
+    if !(0..=16).contains(&v.borrowers) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "outcome");
+    out.extend_from_slice(b": ");
+    esc(out, v.outcome.as_str());
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "borrowers");
+    out.extend_from_slice(b": ");
+    num(out, v.borrowers);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
 fn enc_oa_table_resources_arguments(out: &mut ::std::vec::Vec<u8>, _v: &OATableResourcesArguments, _depth: i32) {
     out.push(b'{');
     out.push(b'}');
@@ -1252,6 +1500,73 @@ fn enc_oa_leases_acquire_arguments(out: &mut ::std::vec::Vec<u8>, v: &OALeasesAc
     esc(out, "amount");
     out.extend_from_slice(b": ");
     num(out, v.amount);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "wait_ms");
+    out.extend_from_slice(b": ");
+    num(out, v.wait_ms);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_oa_leases_acquire_request_arguments(out: &mut ::std::vec::Vec<u8>, v: &OALeasesAcquireRequestArguments, depth: i32) {
+    let n = v.request.len();
+    if !(16..=128).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if !v.request.bytes().all(|c| b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-".contains(&c)) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.resource.len();
+    if !(1..=1024).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.resource.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if !(0..=9223372036854775807).contains(&v.amount) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if !(0..=120000).contains(&v.wait_ms) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "request");
+    out.extend_from_slice(b": ");
+    esc(out, &v.request);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "resource");
+    out.extend_from_slice(b": ");
+    esc(out, &v.resource);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "amount");
+    out.extend_from_slice(b": ");
+    num(out, v.amount);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "wait_ms");
+    out.extend_from_slice(b": ");
+    num(out, v.wait_ms);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_oa_leases_observe_pending_arguments(out: &mut ::std::vec::Vec<u8>, v: &OALeasesObservePendingArguments, depth: i32) {
+    let n = v.request.len();
+    if !(16..=128).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if !v.request.bytes().all(|c| b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-".contains(&c)) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if !(0..=9223372036854775807).contains(&v.revision) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if !(0..=30000).contains(&v.wait_ms) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "request");
+    out.extend_from_slice(b": ");
+    esc(out, &v.request);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "revision");
+    out.extend_from_slice(b": ");
+    num(out, v.revision);
     out.push(b',');
     out.push(b'\n');
     pad(out, depth + 1);
@@ -1386,6 +1701,87 @@ fn enc_oa_leases_label_arguments(out: &mut ::std::vec::Vec<u8>, v: &OALeasesLabe
     out.push(b'}');
 }
 
+fn enc_oa_leases_add_borrower_arguments(out: &mut ::std::vec::Vec<u8>, v: &OALeasesAddBorrowerArguments, depth: i32) {
+    let n = v.holding.len();
+    if !(1..=128).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.holding.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.borrower_lease.len();
+    if !(1..=128).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.borrower_lease.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.borrower_program.len();
+    if !(1..=1024).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.borrower_program.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "holding");
+    out.extend_from_slice(b": ");
+    esc(out, &v.holding);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "borrower_lease");
+    out.extend_from_slice(b": ");
+    esc(out, &v.borrower_lease);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "borrower_program");
+    out.extend_from_slice(b": ");
+    esc(out, &v.borrower_program);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_oa_leases_remove_borrower_arguments(out: &mut ::std::vec::Vec<u8>, v: &OALeasesRemoveBorrowerArguments, depth: i32) {
+    let n = v.holding.len();
+    if !(1..=128).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.holding.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.borrower_lease.len();
+    if !(1..=128).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.borrower_lease.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "holding");
+    out.extend_from_slice(b": ");
+    esc(out, &v.holding);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "borrower_lease");
+    out.extend_from_slice(b": ");
+    esc(out, &v.borrower_lease);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_oa_leases_yield_borrowers_arguments(out: &mut ::std::vec::Vec<u8>, v: &OALeasesYieldBorrowersArguments, depth: i32) {
+    let n = v.holding.len();
+    if !(1..=128).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.holding.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.reason.len();
+    if !(1..=200).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.reason.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "holding");
+    out.extend_from_slice(b": ");
+    esc(out, &v.holding);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "reason");
+    out.extend_from_slice(b": ");
+    esc(out, &v.reason);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
 fn enc_oa_service_frame(out: &mut ::std::vec::Vec<u8>, v: &OAServiceFrame, depth: i32) {
     out.push(b'{');
     out.push(b'\n');
@@ -1411,6 +1807,14 @@ fn enc_oa_service_frame(out: &mut ::std::vec::Vec<u8>, v: &OAServiceFrame, depth
     esc(out, "arguments");
     out.extend_from_slice(b": ");
     out.extend_from_slice(&v.arguments);
+    if let Some(value) = &v.timeout_ms {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "timeout_ms");
+        out.extend_from_slice(b": ");
+        num(out, *value);
+    }
     out.push(b'\n');
     pad(out, depth);
     out.push(b'}');
@@ -2569,6 +2973,85 @@ fn decode_acquire_result(r: &mut Reader) -> ::std::result::Result<AcquireResult,
     })
 }
 
+fn decode_pending_acquire(r: &mut Reader) -> ::std::result::Result<PendingAcquire, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_outcome: ::std::option::Option<::std::string::String> = None;
+    let mut field_word: ::std::string::String = ::std::default::Default::default();
+    let mut field_revision: i64 = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "outcome" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_outcome = Some(r.string()?);
+                }
+                "word" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_word = r.string()?;
+                }
+                "revision" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_revision = r.integer(i64::MIN, i64::MAX)?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 7 != 7 {
+        return r.refuse("missing_field");
+    }
+    let n = field_word.len();
+    if n > 128 { return r.refuse("bad_value"); }
+    if field_word.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    if !(0..=9223372036854775807).contains(&field_revision) { return r.refuse("bad_value"); }
+    let Some(field_outcome) = field_outcome.as_deref().and_then(PendingOutcome::from_wire) else {
+        return r.refuse("bad_enum");
+    };
+    Ok(PendingAcquire {
+        outcome: field_outcome,
+        word: field_word,
+        revision: field_revision,
+    })
+}
+
 fn decode_acquire_free_result(r: &mut Reader) -> ::std::result::Result<AcquireFreeResult, Refusal> {
     if r.at() != b'{' {
         return r.refuse("wrong_type");
@@ -3178,6 +3661,73 @@ fn decode_process_bind_result(r: &mut Reader) -> ::std::result::Result<ProcessBi
     })
 }
 
+fn decode_group_change_result(r: &mut Reader) -> ::std::result::Result<GroupChangeResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_outcome: ::std::option::Option<::std::string::String> = None;
+    let mut field_borrowers: i64 = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "outcome" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_outcome = Some(r.string()?);
+                }
+                "borrowers" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_borrowers = r.integer(i64::MIN, i64::MAX)?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 3 != 3 {
+        return r.refuse("missing_field");
+    }
+    if !(0..=16).contains(&field_borrowers) { return r.refuse("bad_value"); }
+    let Some(field_outcome) = field_outcome.as_deref().and_then(GroupChangeOutcome::from_wire) else {
+        return r.refuse("bad_enum");
+    };
+    Ok(GroupChangeResult {
+        outcome: field_outcome,
+        borrowers: field_borrowers,
+    })
+}
+
 fn decode_oa_table_resources_arguments(r: &mut Reader) -> ::std::result::Result<OATableResourcesArguments, Refusal> {
     if r.at() != b'{' {
         return r.refuse("wrong_type");
@@ -3421,6 +3971,172 @@ fn decode_oa_leases_acquire_arguments(r: &mut Reader) -> ::std::result::Result<O
     Ok(OALeasesAcquireArguments {
         resource: field_resource,
         amount: field_amount,
+        wait_ms: field_wait_ms,
+    })
+}
+
+fn decode_oa_leases_acquire_request_arguments(r: &mut Reader) -> ::std::result::Result<OALeasesAcquireRequestArguments, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_request: ::std::string::String = ::std::default::Default::default();
+    let mut field_resource: ::std::string::String = ::std::default::Default::default();
+    let mut field_amount: i64 = ::std::default::Default::default();
+    let mut field_wait_ms: i64 = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "request" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_request = r.string()?;
+                }
+                "resource" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_resource = r.string()?;
+                }
+                "amount" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_amount = r.integer(i64::MIN, i64::MAX)?;
+                }
+                "wait_ms" => {
+                    if seen & 8 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 8;
+                    field_wait_ms = r.integer(i64::MIN, i64::MAX)?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 15 != 15 {
+        return r.refuse("missing_field");
+    }
+    let n = field_request.len();
+    if !(16..=128).contains(&n) { return r.refuse("bad_value"); }
+    if !field_request.bytes().all(|c| b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-".contains(&c)) { return r.refuse("bad_value"); }
+    let n = field_resource.len();
+    if !(1..=1024).contains(&n) { return r.refuse("bad_value"); }
+    if field_resource.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    if !(0..=9223372036854775807).contains(&field_amount) { return r.refuse("bad_value"); }
+    if !(0..=120000).contains(&field_wait_ms) { return r.refuse("bad_value"); }
+    Ok(OALeasesAcquireRequestArguments {
+        request: field_request,
+        resource: field_resource,
+        amount: field_amount,
+        wait_ms: field_wait_ms,
+    })
+}
+
+fn decode_oa_leases_observe_pending_arguments(r: &mut Reader) -> ::std::result::Result<OALeasesObservePendingArguments, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_request: ::std::string::String = ::std::default::Default::default();
+    let mut field_revision: i64 = ::std::default::Default::default();
+    let mut field_wait_ms: i64 = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "request" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_request = r.string()?;
+                }
+                "revision" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_revision = r.integer(i64::MIN, i64::MAX)?;
+                }
+                "wait_ms" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_wait_ms = r.integer(i64::MIN, i64::MAX)?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 7 != 7 {
+        return r.refuse("missing_field");
+    }
+    let n = field_request.len();
+    if !(16..=128).contains(&n) { return r.refuse("bad_value"); }
+    if !field_request.bytes().all(|c| b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-".contains(&c)) { return r.refuse("bad_value"); }
+    if !(0..=9223372036854775807).contains(&field_revision) { return r.refuse("bad_value"); }
+    if !(0..=30000).contains(&field_wait_ms) { return r.refuse("bad_value"); }
+    Ok(OALeasesObservePendingArguments {
+        request: field_request,
+        revision: field_revision,
         wait_ms: field_wait_ms,
     })
 }
@@ -3863,6 +4579,225 @@ fn decode_oa_leases_label_arguments(r: &mut Reader) -> ::std::result::Result<OAL
     })
 }
 
+fn decode_oa_leases_add_borrower_arguments(r: &mut Reader) -> ::std::result::Result<OALeasesAddBorrowerArguments, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_holding: ::std::string::String = ::std::default::Default::default();
+    let mut field_borrower_lease: ::std::string::String = ::std::default::Default::default();
+    let mut field_borrower_program: ::std::string::String = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "holding" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_holding = r.string()?;
+                }
+                "borrower_lease" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_borrower_lease = r.string()?;
+                }
+                "borrower_program" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_borrower_program = r.string()?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 7 != 7 {
+        return r.refuse("missing_field");
+    }
+    let n = field_holding.len();
+    if !(1..=128).contains(&n) { return r.refuse("bad_value"); }
+    if field_holding.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_borrower_lease.len();
+    if !(1..=128).contains(&n) { return r.refuse("bad_value"); }
+    if field_borrower_lease.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_borrower_program.len();
+    if !(1..=1024).contains(&n) { return r.refuse("bad_value"); }
+    if field_borrower_program.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    Ok(OALeasesAddBorrowerArguments {
+        holding: field_holding,
+        borrower_lease: field_borrower_lease,
+        borrower_program: field_borrower_program,
+    })
+}
+
+fn decode_oa_leases_remove_borrower_arguments(r: &mut Reader) -> ::std::result::Result<OALeasesRemoveBorrowerArguments, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_holding: ::std::string::String = ::std::default::Default::default();
+    let mut field_borrower_lease: ::std::string::String = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "holding" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_holding = r.string()?;
+                }
+                "borrower_lease" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_borrower_lease = r.string()?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 3 != 3 {
+        return r.refuse("missing_field");
+    }
+    let n = field_holding.len();
+    if !(1..=128).contains(&n) { return r.refuse("bad_value"); }
+    if field_holding.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_borrower_lease.len();
+    if !(1..=128).contains(&n) { return r.refuse("bad_value"); }
+    if field_borrower_lease.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    Ok(OALeasesRemoveBorrowerArguments {
+        holding: field_holding,
+        borrower_lease: field_borrower_lease,
+    })
+}
+
+fn decode_oa_leases_yield_borrowers_arguments(r: &mut Reader) -> ::std::result::Result<OALeasesYieldBorrowersArguments, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_holding: ::std::string::String = ::std::default::Default::default();
+    let mut field_reason: ::std::string::String = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "holding" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_holding = r.string()?;
+                }
+                "reason" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_reason = r.string()?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 3 != 3 {
+        return r.refuse("missing_field");
+    }
+    let n = field_holding.len();
+    if !(1..=128).contains(&n) { return r.refuse("bad_value"); }
+    if field_holding.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_reason.len();
+    if !(1..=200).contains(&n) { return r.refuse("bad_value"); }
+    if field_reason.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    Ok(OALeasesYieldBorrowersArguments {
+        holding: field_holding,
+        reason: field_reason,
+    })
+}
+
 fn decode_oa_service_frame(r: &mut Reader) -> ::std::result::Result<OAServiceFrame, Refusal> {
     if r.at() != b'{' {
         return r.refuse("wrong_type");
@@ -3873,6 +4808,7 @@ fn decode_oa_service_frame(r: &mut Reader) -> ::std::result::Result<OAServiceFra
     let mut field_service: ::std::string::String = ::std::default::Default::default();
     let mut field_method: ::std::string::String = ::std::default::Default::default();
     let mut field_arguments: Raw = ::std::default::Default::default();
+    let mut field_timeout_ms: ::std::option::Option<i64> = None;
     let mut seen: u32 = 0;
     r.skip_ws();
     if r.at() != b'}' {
@@ -3917,6 +4853,13 @@ fn decode_oa_service_frame(r: &mut Reader) -> ::std::result::Result<OAServiceFra
                     seen |= 8;
                     field_arguments = r.raw_value()?;
                 }
+                "timeout_ms" => {
+                    if seen & 16 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 16;
+                    field_timeout_ms = Some(r.integer(i64::MIN, i64::MAX)?);
+                }
                 _ => {
                     return r.refuse("unknown_field");
                 }
@@ -3941,6 +4884,7 @@ fn decode_oa_service_frame(r: &mut Reader) -> ::std::result::Result<OAServiceFra
         service: field_service,
         method: field_method,
         arguments: field_arguments,
+        timeout_ms: field_timeout_ms,
     })
 }
 
@@ -4321,6 +5265,120 @@ fn decode_oa_leases_acquire_result(r: &mut Reader) -> ::std::result::Result<OALe
         return r.refuse("missing_field");
     };
     Ok(OALeasesAcquireResult {
+        value: field_value,
+    })
+}
+
+fn decode_oa_leases_acquire_request_result(r: &mut Reader) -> ::std::result::Result<OALeasesAcquireRequestResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_value: ::std::option::Option<AcquireResult> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "value" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_value = Some(decode_acquire_result(r)?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_value) = field_value else {
+        return r.refuse("missing_field");
+    };
+    Ok(OALeasesAcquireRequestResult {
+        value: field_value,
+    })
+}
+
+fn decode_oa_leases_observe_pending_result(r: &mut Reader) -> ::std::result::Result<OALeasesObservePendingResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_value: ::std::option::Option<PendingAcquire> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "value" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_value = Some(decode_pending_acquire(r)?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_value) = field_value else {
+        return r.refuse("missing_field");
+    };
+    Ok(OALeasesObservePendingResult {
         value: field_value,
     })
 }
@@ -4724,6 +5782,177 @@ fn decode_oa_leases_label_result(r: &mut Reader) -> ::std::result::Result<OALeas
     })
 }
 
+fn decode_oa_leases_add_borrower_result(r: &mut Reader) -> ::std::result::Result<OALeasesAddBorrowerResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_value: ::std::option::Option<GroupChangeResult> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "value" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_value = Some(decode_group_change_result(r)?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_value) = field_value else {
+        return r.refuse("missing_field");
+    };
+    Ok(OALeasesAddBorrowerResult {
+        value: field_value,
+    })
+}
+
+fn decode_oa_leases_remove_borrower_result(r: &mut Reader) -> ::std::result::Result<OALeasesRemoveBorrowerResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_value: ::std::option::Option<GroupChangeResult> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "value" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_value = Some(decode_group_change_result(r)?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_value) = field_value else {
+        return r.refuse("missing_field");
+    };
+    Ok(OALeasesRemoveBorrowerResult {
+        value: field_value,
+    })
+}
+
+fn decode_oa_leases_yield_borrowers_result(r: &mut Reader) -> ::std::result::Result<OALeasesYieldBorrowersResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_value: ::std::option::Option<GroupChangeResult> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "value" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_value = Some(decode_group_change_result(r)?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_value) = field_value else {
+        return r.refuse("missing_field");
+    };
+    Ok(OALeasesYieldBorrowersResult {
+        value: field_value,
+    })
+}
+
 pub fn decode(data: &[u8]) -> ::std::result::Result<ResourceState, Refusal> {
     let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
     r.skip_ws();
@@ -4878,6 +6107,24 @@ impl JsonRecord for AcquireResult {
         let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
         r.skip_ws();
         let v = decode_acquire_result(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
+impl JsonRecord for PendingAcquire {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_pending_acquire(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        r.skip_ws();
+        let v = decode_pending_acquire(&mut r)?;
         r.skip_ws();
         if r.pos < r.buf.len() {
             return r.refuse("trailing_bytes");
@@ -5048,6 +6295,24 @@ impl JsonRecord for ProcessBindResult {
     }
 }
 
+impl JsonRecord for GroupChangeResult {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_group_change_result(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        r.skip_ws();
+        let v = decode_group_change_result(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
 fn service_check_oa_table_resources_arguments(_v: &OATableResourcesArguments) -> ::std::result::Result<(), Refusal> {
     Ok(())
 }
@@ -5068,6 +6333,29 @@ fn service_check_oa_leases_acquire_for_arguments(v: &OALeasesAcquireForArguments
 }
 
 fn service_check_oa_leases_acquire_arguments(_v: &OALeasesAcquireArguments) -> ::std::result::Result<(), Refusal> {
+    Ok(())
+}
+
+fn service_check_oa_leases_acquire_request_arguments(v: &OALeasesAcquireRequestArguments) -> ::std::result::Result<(), Refusal> {
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let n = v.request.len();
+    if !(16..=128).contains(&n) { return r.refuse("bad_value"); }
+    if !v.request.bytes().all(|c| b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-".contains(&c)) { return r.refuse("bad_value"); }
+    let n = v.resource.len();
+    if !(1..=1024).contains(&n) { return r.refuse("bad_value"); }
+    if v.resource.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    if !(0..=9223372036854775807).contains(&v.amount) { return r.refuse("bad_value"); }
+    if !(0..=120000).contains(&v.wait_ms) { return r.refuse("bad_value"); }
+    Ok(())
+}
+
+fn service_check_oa_leases_observe_pending_arguments(v: &OALeasesObservePendingArguments) -> ::std::result::Result<(), Refusal> {
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let n = v.request.len();
+    if !(16..=128).contains(&n) { return r.refuse("bad_value"); }
+    if !v.request.bytes().all(|c| b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-".contains(&c)) { return r.refuse("bad_value"); }
+    if !(0..=9223372036854775807).contains(&v.revision) { return r.refuse("bad_value"); }
+    if !(0..=30000).contains(&v.wait_ms) { return r.refuse("bad_value"); }
     Ok(())
 }
 
@@ -5100,6 +6388,42 @@ fn service_check_oa_leases_label_arguments(v: &OALeasesLabelArguments) -> ::std:
     let n = v.text.len();
     if n > 200 { return r.refuse("bad_value"); }
     if v.text.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    Ok(())
+}
+
+fn service_check_oa_leases_add_borrower_arguments(v: &OALeasesAddBorrowerArguments) -> ::std::result::Result<(), Refusal> {
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let n = v.holding.len();
+    if !(1..=128).contains(&n) { return r.refuse("bad_value"); }
+    if v.holding.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = v.borrower_lease.len();
+    if !(1..=128).contains(&n) { return r.refuse("bad_value"); }
+    if v.borrower_lease.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = v.borrower_program.len();
+    if !(1..=1024).contains(&n) { return r.refuse("bad_value"); }
+    if v.borrower_program.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    Ok(())
+}
+
+fn service_check_oa_leases_remove_borrower_arguments(v: &OALeasesRemoveBorrowerArguments) -> ::std::result::Result<(), Refusal> {
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let n = v.holding.len();
+    if !(1..=128).contains(&n) { return r.refuse("bad_value"); }
+    if v.holding.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = v.borrower_lease.len();
+    if !(1..=128).contains(&n) { return r.refuse("bad_value"); }
+    if v.borrower_lease.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    Ok(())
+}
+
+fn service_check_oa_leases_yield_borrowers_arguments(v: &OALeasesYieldBorrowersArguments) -> ::std::result::Result<(), Refusal> {
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let n = v.holding.len();
+    if !(1..=128).contains(&n) { return r.refuse("bad_value"); }
+    if v.holding.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = v.reason.len();
+    if !(1..=200).contains(&n) { return r.refuse("bad_value"); }
+    if v.reason.chars().any(char::is_control) { return r.refuse("bad_value"); }
     Ok(())
 }
 
@@ -5144,6 +6468,19 @@ fn service_encode<T>(value: &T, check: fn(&T) -> ::std::result::Result<(), Refus
     Ok(data)
 }
 
+fn service_exchange_timed<T: FrameTransport>(transport: &T, mut request: OAServiceFrame) -> ::std::result::Result<::std::vec::Vec<u8>, CallError<T::Error>> {
+    let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
+    request.timeout_ms = Some(0);
+    let timed = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
+    // The closed, depth-zero envelope writes timeout_ms last. Anchor the
+    // split after the arguments, which can contain opaque JSON.
+    let prefix = timed.strip_suffix(b"\"timeout_ms\": 0\n}").ok_or_else(|| {
+        CallError::Refusal(Refusal { word: "malformed", offset: timed.len() })
+    })?;
+    let value = prefix.len() + b"\"timeout_ms\": ".len();
+    transport.exchange_frame_timed(&frame, &timed[..value], &timed[value + 1..]).map_err(CallError::Transport)
+}
+
 /// Read-only: who holds how much of a scarce resource on this machine, verified
 /// by the instrument or claimed by the holder. No row is invented: a holder the
 /// instrument cannot attribute to a program is reported under its process image
@@ -5180,9 +6517,8 @@ impl<T: FrameTransport> Table for TableClient<T> {
     fn resources(&self) -> ::std::result::Result<ResourcesResult, Self::Error> {
         let args = OATableResourcesArguments {};
         let arguments = service_encode(&args, service_check_oa_table_resources_arguments, enc_oa_table_resources_arguments, decode_oa_table_resources_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.resource/table@1".into(), method: "Resources".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.resource/table@1".into(), method: "Resources".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -5205,9 +6541,8 @@ impl<T: FrameTransport> Table for TableClient<T> {
     fn holders(&self, resource: ::std::string::String, fresh: bool) -> ::std::result::Result<HoldersResult, Self::Error> {
         let args = OATableHoldersArguments { resource, fresh };
         let arguments = service_encode(&args, service_check_oa_table_holders_arguments, enc_oa_table_holders_arguments, decode_oa_table_holders_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.resource/table@1".into(), method: "Holders".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.resource/table@1".into(), method: "Holders".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -5253,6 +6588,19 @@ pub trait Leases {
     /// the service's order and the result is acquired or holders_refused.
     /// Nothing is killed.
     fn acquire(&self, resource: ::std::string::String, amount: i64, wait_ms: i64) -> ::std::result::Result<AcquireResult, Self::Error>;
+    /// Acquire under a caller-chosen request key, so ObservePending can follow
+    /// the wait. Semantics and order are Acquire's. request is 16..128
+    /// characters from A-Z a-z 0-9 _ -, scoped to the bound caller; one pending
+    /// request per key, and a duplicate answers invalid before the rights
+    /// decision. The key grants nothing.
+    fn acquire_request(&self, request: ::std::string::String, resource: ::std::string::String, amount: i64, wait_ms: i64) -> ::std::result::Result<AcquireResult, Self::Error>;
+    /// The bound caller's own pending AcquireRequest. Revision 0 answers at
+    /// once. With a later revision, a key that has not begun reads as unchanged
+    /// until the caller's own AcquireRequest under it begins. Otherwise the
+    /// call answers when the request's word or revision differs from revision,
+    /// or when wait_ms ends with the unchanged reading. Event-driven: the
+    /// book's own word changes wake it, with no polling interval.
+    fn observe_pending(&self, request: ::std::string::String, revision: i64, wait_ms: i64) -> ::std::result::Result<PendingAcquire, Self::Error>;
     /// Reserve amount bytes for the bound caller only from what is free now,
     /// asking nobody: a request that can take nothing from another holder, such
     /// as speculative work (RES-L6). Order: the rights decision for
@@ -5279,7 +6627,9 @@ pub trait Leases {
     /// when its process start identity, parent relation and account can be
     /// verified. A failed or unsupported verification returns unverifiable and
     /// keeps conservative reservation accounting. One process may bind to one
-    /// live lease.
+    /// live lease. The caller's own PID binds the lease to the caller's process
+    /// instead: it lives as long as that process and credits no usage, and one
+    /// caller may bind each lease it holds.
     fn bind_process(&self, lease: ::std::string::String, pid: i64) -> ::std::result::Result<ProcessBindResult, Self::Error>;
     /// Name what the bound caller's own lease holds for a person reading the
     /// machine's memory, written as app: model. text is at most 200 bytes on
@@ -5288,6 +6638,15 @@ pub trait Leases {
     /// program's name. applied false retains the idempotent result for a lease
     /// not held by the caller.
     fn label(&self, lease: ::std::string::String, text: ::std::string::String) -> ::std::result::Result<LeaseChangeResult, Self::Error>;
+    /// Record that borrower_lease, a lease held by borrower_program as rights
+    /// names it, uses memory the bound caller's own lease holding holds
+    /// (RES-L11).
+    fn add_borrower(&self, holding: ::std::string::String, borrower_lease: ::std::string::String, borrower_program: ::std::string::String) -> ::std::result::Result<GroupChangeResult, Self::Error>;
+    /// End that record. A lease that is no group member reads applied.
+    fn remove_borrower(&self, holding: ::std::string::String, borrower_lease: ::std::string::String) -> ::std::result::Result<GroupChangeResult, Self::Error>;
+    /// Ask every borrower of the caller's holding to yield its lease (RES-L3),
+    /// with reason in the record.
+    fn yield_borrowers(&self, holding: ::std::string::String, reason: ::std::string::String) -> ::std::result::Result<GroupChangeResult, Self::Error>;
 }
 
 pub struct LeasesClient<T> {
@@ -5309,9 +6668,8 @@ impl<T: FrameTransport> Leases for LeasesClient<T> {
     fn acquire_for(&self, subject: OAImported0, resource: ::std::string::String, amount: i64, wait_ms: i64) -> ::std::result::Result<AcquireResult, Self::Error> {
         let args = OALeasesAcquireForArguments { subject, resource, amount, wait_ms };
         let arguments = service_encode(&args, service_check_oa_leases_acquire_for_arguments, enc_oa_leases_acquire_for_arguments, decode_oa_leases_acquire_for_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.resource/leases@1".into(), method: "AcquireFor".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.resource/leases@1".into(), method: "AcquireFor".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -5334,9 +6692,8 @@ impl<T: FrameTransport> Leases for LeasesClient<T> {
     fn acquire(&self, resource: ::std::string::String, amount: i64, wait_ms: i64) -> ::std::result::Result<AcquireResult, Self::Error> {
         let args = OALeasesAcquireArguments { resource, amount, wait_ms };
         let arguments = service_encode(&args, service_check_oa_leases_acquire_arguments, enc_oa_leases_acquire_arguments, decode_oa_leases_acquire_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.resource/leases@1".into(), method: "Acquire".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.resource/leases@1".into(), method: "Acquire".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -5356,12 +6713,58 @@ impl<T: FrameTransport> Leases for LeasesClient<T> {
         Ok(result.value)
     }
 
+    fn acquire_request(&self, request: ::std::string::String, resource: ::std::string::String, amount: i64, wait_ms: i64) -> ::std::result::Result<AcquireResult, Self::Error> {
+        let args = OALeasesAcquireRequestArguments { request, resource, amount, wait_ms };
+        let arguments = service_encode(&args, service_check_oa_leases_acquire_request_arguments, enc_oa_leases_acquire_request_arguments, decode_oa_leases_acquire_request_arguments).map_err(CallError::Refusal)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.resource/leases@1".into(), method: "AcquireRequest".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
+        if reply.version != 1 {
+            return Err(CallError::Dispatch("unknown_version"));
+        }
+        if reply.service != "abstraction.resource/leases@1" || reply.method != "AcquireRequest" {
+            return Err(CallError::Dispatch("mismatched_response"));
+        }
+        if !reply.ok {
+            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;
+            if error.code.is_empty() {
+                return Err(CallError::Dispatch("invalid_error"));
+            }
+            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
+        }
+        let result = service_decode(&reply.payload, decode_oa_leases_acquire_request_result).map_err(CallError::Refusal)?;
+        if (result.value.outcome.as_str() == "acquired") != result.value.lease.is_some() { return Err(CallError::Service(ServiceError { code: "invalid_result".into(), message: ::std::string::String::new() })); }
+        Ok(result.value)
+    }
+
+    fn observe_pending(&self, request: ::std::string::String, revision: i64, wait_ms: i64) -> ::std::result::Result<PendingAcquire, Self::Error> {
+        let args = OALeasesObservePendingArguments { request, revision, wait_ms };
+        let arguments = service_encode(&args, service_check_oa_leases_observe_pending_arguments, enc_oa_leases_observe_pending_arguments, decode_oa_leases_observe_pending_arguments).map_err(CallError::Refusal)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.resource/leases@1".into(), method: "ObservePending".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
+        if reply.version != 1 {
+            return Err(CallError::Dispatch("unknown_version"));
+        }
+        if reply.service != "abstraction.resource/leases@1" || reply.method != "ObservePending" {
+            return Err(CallError::Dispatch("mismatched_response"));
+        }
+        if !reply.ok {
+            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;
+            if error.code.is_empty() {
+                return Err(CallError::Dispatch("invalid_error"));
+            }
+            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
+        }
+        let result = service_decode(&reply.payload, decode_oa_leases_observe_pending_result).map_err(CallError::Refusal)?;
+        Ok(result.value)
+    }
+
     fn acquire_free(&self, resource: ::std::string::String, amount: i64) -> ::std::result::Result<AcquireFreeResult, Self::Error> {
         let args = OALeasesAcquireFreeArguments { resource, amount };
         let arguments = service_encode(&args, service_check_oa_leases_acquire_free_arguments, enc_oa_leases_acquire_free_arguments, decode_oa_leases_acquire_free_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.resource/leases@1".into(), method: "AcquireFree".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.resource/leases@1".into(), method: "AcquireFree".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -5384,9 +6787,8 @@ impl<T: FrameTransport> Leases for LeasesClient<T> {
     fn renew(&self, lease: ::std::string::String) -> ::std::result::Result<LeaseChangeResult, Self::Error> {
         let args = OALeasesRenewArguments { lease };
         let arguments = service_encode(&args, service_check_oa_leases_renew_arguments, enc_oa_leases_renew_arguments, decode_oa_leases_renew_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.resource/leases@1".into(), method: "Renew".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.resource/leases@1".into(), method: "Renew".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -5409,9 +6811,8 @@ impl<T: FrameTransport> Leases for LeasesClient<T> {
     fn release(&self, lease: ::std::string::String) -> ::std::result::Result<LeaseChangeResult, Self::Error> {
         let args = OALeasesReleaseArguments { lease };
         let arguments = service_encode(&args, service_check_oa_leases_release_arguments, enc_oa_leases_release_arguments, decode_oa_leases_release_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.resource/leases@1".into(), method: "Release".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.resource/leases@1".into(), method: "Release".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -5434,9 +6835,8 @@ impl<T: FrameTransport> Leases for LeasesClient<T> {
     fn observe(&self, cursor: ::std::string::String, wait_ms: i64) -> ::std::result::Result<ObserveResult, Self::Error> {
         let args = OALeasesObserveArguments { cursor, wait_ms };
         let arguments = service_encode(&args, service_check_oa_leases_observe_arguments, enc_oa_leases_observe_arguments, decode_oa_leases_observe_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.resource/leases@1".into(), method: "Observe".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.resource/leases@1".into(), method: "Observe".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -5459,9 +6859,8 @@ impl<T: FrameTransport> Leases for LeasesClient<T> {
     fn answer(&self, request: ::std::string::String, answer: YieldAnswer, reason: ::std::string::String) -> ::std::result::Result<AnswerCallResult, Self::Error> {
         let args = OALeasesAnswerArguments { request, answer, reason };
         let arguments = service_encode(&args, service_check_oa_leases_answer_arguments, enc_oa_leases_answer_arguments, decode_oa_leases_answer_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.resource/leases@1".into(), method: "Answer".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.resource/leases@1".into(), method: "Answer".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -5484,9 +6883,8 @@ impl<T: FrameTransport> Leases for LeasesClient<T> {
     fn bind_process(&self, lease: ::std::string::String, pid: i64) -> ::std::result::Result<ProcessBindResult, Self::Error> {
         let args = OALeasesBindProcessArguments { lease, pid };
         let arguments = service_encode(&args, service_check_oa_leases_bind_process_arguments, enc_oa_leases_bind_process_arguments, decode_oa_leases_bind_process_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.resource/leases@1".into(), method: "BindProcess".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.resource/leases@1".into(), method: "BindProcess".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -5508,9 +6906,8 @@ impl<T: FrameTransport> Leases for LeasesClient<T> {
     fn label(&self, lease: ::std::string::String, text: ::std::string::String) -> ::std::result::Result<LeaseChangeResult, Self::Error> {
         let args = OALeasesLabelArguments { lease, text };
         let arguments = service_encode(&args, service_check_oa_leases_label_arguments, enc_oa_leases_label_arguments, decode_oa_leases_label_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.resource/leases@1".into(), method: "Label".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.resource/leases@1".into(), method: "Label".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -5527,6 +6924,75 @@ impl<T: FrameTransport> Leases for LeasesClient<T> {
         }
         let result = service_decode(&reply.payload, decode_oa_leases_label_result).map_err(CallError::Refusal)?;
         if (result.value.outcome.as_str() == "ok") != result.value.change.is_some() { return Err(CallError::Service(ServiceError { code: "invalid_result".into(), message: ::std::string::String::new() })); }
+        Ok(result.value)
+    }
+
+    fn add_borrower(&self, holding: ::std::string::String, borrower_lease: ::std::string::String, borrower_program: ::std::string::String) -> ::std::result::Result<GroupChangeResult, Self::Error> {
+        let args = OALeasesAddBorrowerArguments { holding, borrower_lease, borrower_program };
+        let arguments = service_encode(&args, service_check_oa_leases_add_borrower_arguments, enc_oa_leases_add_borrower_arguments, decode_oa_leases_add_borrower_arguments).map_err(CallError::Refusal)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.resource/leases@1".into(), method: "AddBorrower".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
+        if reply.version != 1 {
+            return Err(CallError::Dispatch("unknown_version"));
+        }
+        if reply.service != "abstraction.resource/leases@1" || reply.method != "AddBorrower" {
+            return Err(CallError::Dispatch("mismatched_response"));
+        }
+        if !reply.ok {
+            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;
+            if error.code.is_empty() {
+                return Err(CallError::Dispatch("invalid_error"));
+            }
+            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
+        }
+        let result = service_decode(&reply.payload, decode_oa_leases_add_borrower_result).map_err(CallError::Refusal)?;
+        Ok(result.value)
+    }
+
+    fn remove_borrower(&self, holding: ::std::string::String, borrower_lease: ::std::string::String) -> ::std::result::Result<GroupChangeResult, Self::Error> {
+        let args = OALeasesRemoveBorrowerArguments { holding, borrower_lease };
+        let arguments = service_encode(&args, service_check_oa_leases_remove_borrower_arguments, enc_oa_leases_remove_borrower_arguments, decode_oa_leases_remove_borrower_arguments).map_err(CallError::Refusal)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.resource/leases@1".into(), method: "RemoveBorrower".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
+        if reply.version != 1 {
+            return Err(CallError::Dispatch("unknown_version"));
+        }
+        if reply.service != "abstraction.resource/leases@1" || reply.method != "RemoveBorrower" {
+            return Err(CallError::Dispatch("mismatched_response"));
+        }
+        if !reply.ok {
+            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;
+            if error.code.is_empty() {
+                return Err(CallError::Dispatch("invalid_error"));
+            }
+            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
+        }
+        let result = service_decode(&reply.payload, decode_oa_leases_remove_borrower_result).map_err(CallError::Refusal)?;
+        Ok(result.value)
+    }
+
+    fn yield_borrowers(&self, holding: ::std::string::String, reason: ::std::string::String) -> ::std::result::Result<GroupChangeResult, Self::Error> {
+        let args = OALeasesYieldBorrowersArguments { holding, reason };
+        let arguments = service_encode(&args, service_check_oa_leases_yield_borrowers_arguments, enc_oa_leases_yield_borrowers_arguments, decode_oa_leases_yield_borrowers_arguments).map_err(CallError::Refusal)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.resource/leases@1".into(), method: "YieldBorrowers".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
+        if reply.version != 1 {
+            return Err(CallError::Dispatch("unknown_version"));
+        }
+        if reply.service != "abstraction.resource/leases@1" || reply.method != "YieldBorrowers" {
+            return Err(CallError::Dispatch("mismatched_response"));
+        }
+        if !reply.ok {
+            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;
+            if error.code.is_empty() {
+                return Err(CallError::Dispatch("invalid_error"));
+            }
+            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
+        }
+        let result = service_decode(&reply.payload, decode_oa_leases_yield_borrowers_result).map_err(CallError::Refusal)?;
         Ok(result.value)
     }
 }
@@ -6007,6 +7473,63 @@ pub fn encode_acquire_result_document(v: &AcquireResult) -> ::std::result::Resul
 
 pub fn decode_acquire_result_document(data: &[u8]) -> ::std::result::Result<AcquireResult, Refusal> {
     let (v, n) = decode_acquire_result_at(data, 0, DEPTH_LIMIT)?;
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    r.skip_ws();
+    if r.pos != data.len() {
+        return r.refuse("trailing_bytes");
+    }
+    Ok(v)
+}
+
+fn named_encode_pending_acquire(v: &PendingAcquire, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+        let mut out = ::std::vec::Vec::new();
+        enc_pending_acquire(&mut out, v, depth);
+        out
+    })) {
+        Ok(out) => Ok(out),
+        Err(p) => match p.downcast::<Refusal>() {
+            Ok(e) => Err(*e),
+            Err(p) => ::std::panic::resume_unwind(p),
+        },
+    }
+}
+
+fn decode_pending_acquire_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(PendingAcquire, usize), Refusal> {
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    if depth < 0 || limit < 1 {
+        return r.refuse("depth_exceeded");
+    }
+    r.skip_ws();
+    let v = decode_pending_acquire(&mut r)?;
+    Ok((v, r.pos))
+}
+
+fn check_pending_acquire(v: &PendingAcquire, depth: i32, limit: i32) -> ::std::result::Result<(), Refusal> {
+    if depth < 0 || limit < 1 {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_pending_acquire(v, depth)?;
+    decode_pending_acquire_at(&out, depth, limit).map(|_| ())
+}
+
+fn encode_pending_acquire_at(v: &PendingAcquire, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    if !(0..DEPTH_LIMIT).contains(&depth) {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_pending_acquire(v, depth)?;
+    decode_pending_acquire_at(&out, depth, DEPTH_LIMIT)?;
+    Ok(out)
+}
+
+pub fn encode_pending_acquire_document(v: &PendingAcquire) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    let mut out = encode_pending_acquire_at(v, 0)?;
+    out.push(b'\n');
+    Ok(out)
+}
+
+pub fn decode_pending_acquire_document(data: &[u8]) -> ::std::result::Result<PendingAcquire, Refusal> {
+    let (v, n) = decode_pending_acquire_at(data, 0, DEPTH_LIMIT)?;
     let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
     r.skip_ws();
     if r.pos != data.len() {
@@ -6528,6 +8051,63 @@ pub fn decode_process_bind_result_document(data: &[u8]) -> ::std::result::Result
     Ok(v)
 }
 
+fn named_encode_group_change_result(v: &GroupChangeResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+        let mut out = ::std::vec::Vec::new();
+        enc_group_change_result(&mut out, v, depth);
+        out
+    })) {
+        Ok(out) => Ok(out),
+        Err(p) => match p.downcast::<Refusal>() {
+            Ok(e) => Err(*e),
+            Err(p) => ::std::panic::resume_unwind(p),
+        },
+    }
+}
+
+fn decode_group_change_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(GroupChangeResult, usize), Refusal> {
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    if depth < 0 || limit < 1 {
+        return r.refuse("depth_exceeded");
+    }
+    r.skip_ws();
+    let v = decode_group_change_result(&mut r)?;
+    Ok((v, r.pos))
+}
+
+fn check_group_change_result(v: &GroupChangeResult, depth: i32, limit: i32) -> ::std::result::Result<(), Refusal> {
+    if depth < 0 || limit < 1 {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_group_change_result(v, depth)?;
+    decode_group_change_result_at(&out, depth, limit).map(|_| ())
+}
+
+fn encode_group_change_result_at(v: &GroupChangeResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    if !(0..DEPTH_LIMIT).contains(&depth) {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_group_change_result(v, depth)?;
+    decode_group_change_result_at(&out, depth, DEPTH_LIMIT)?;
+    Ok(out)
+}
+
+pub fn encode_group_change_result_document(v: &GroupChangeResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    let mut out = encode_group_change_result_at(v, 0)?;
+    out.push(b'\n');
+    Ok(out)
+}
+
+pub fn decode_group_change_result_document(data: &[u8]) -> ::std::result::Result<GroupChangeResult, Refusal> {
+    let (v, n) = decode_group_change_result_at(data, 0, DEPTH_LIMIT)?;
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    r.skip_ws();
+    if r.pos != data.len() {
+        return r.refuse("trailing_bytes");
+    }
+    Ok(v)
+}
+
 /// Items generated crates that include this one, and conformance drivers,
 /// reach. Nothing here is API; it may change in any release.
 pub mod internal {
@@ -6637,6 +8217,18 @@ pub mod internal {
         super::encode_acquire_result_at(v, depth)
     }
 
+    pub fn decode_pending_acquire_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::PendingAcquire, usize), super::Refusal> {
+        super::decode_pending_acquire_at(data, depth, limit)
+    }
+
+    pub fn check_pending_acquire(v: &super::PendingAcquire, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal> {
+        super::check_pending_acquire(v, depth, limit)
+    }
+
+    pub fn encode_pending_acquire_at(v: &super::PendingAcquire, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
+        super::encode_pending_acquire_at(v, depth)
+    }
+
     pub fn decode_acquire_free_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::AcquireFreeResult, usize), super::Refusal> {
         super::decode_acquire_free_result_at(data, depth, limit)
     }
@@ -6743,5 +8335,17 @@ pub mod internal {
 
     pub fn encode_process_bind_result_at(v: &super::ProcessBindResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
         super::encode_process_bind_result_at(v, depth)
+    }
+
+    pub fn decode_group_change_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::GroupChangeResult, usize), super::Refusal> {
+        super::decode_group_change_result_at(data, depth, limit)
+    }
+
+    pub fn check_group_change_result(v: &super::GroupChangeResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal> {
+        super::check_group_change_result(v, depth, limit)
+    }
+
+    pub fn encode_group_change_result_at(v: &super::GroupChangeResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
+        super::encode_group_change_result_at(v, depth)
     }
 }

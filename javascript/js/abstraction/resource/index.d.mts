@@ -6,6 +6,7 @@ import type * as dependencyRights from "@openabstractions/rights";
 /** The frame transport a generated client calls: a facade binding or a connector's transport. */
 interface FrameTransport {
   exchangeFrame(frame: Uint8Array): Promise<Uint8Array>;
+  exchangeFrameTimed?(frame: Uint8Array, timedHead: Uint8Array, timedTail: Uint8Array): Promise<Uint8Array>;
   writeFrame(frame: Uint8Array): Promise<void>;
 }
 
@@ -50,6 +51,16 @@ export declare class DispatchError extends Error {
 export type Evidence = (typeof Evidence)[keyof typeof Evidence];
 export declare const Evidence: Readonly<{ Verified: "verified"; Claimed: "claimed" }>;
 
+export type GroupChangeOutcome = (typeof GroupChangeOutcome)[keyof typeof GroupChangeOutcome];
+export declare const GroupChangeOutcome: Readonly<{ Applied: "applied"; UnknownLease: "unknown_lease"; NotPermitted: "not_permitted"; OtherPool: "other_pool"; Full: "full"; Invalid: "invalid"; Unavailable: "unavailable"; Forbidden: "forbidden" }>;
+
+// borrowers is the group's borrower count after the change; for YieldBorrowers,
+// the number of borrowers asked.
+export interface GroupChangeResult {
+  outcome: GroupChangeOutcome;
+  borrowers: bigint;
+}
+
 // program and account are the subject as rights names it: an absolute image
 // path or a package family, and a Windows SID or POSIX uid. amount is bytes.
 // lease is set when the hold is a lease of lease@1; grant names the rights rule
@@ -83,6 +94,7 @@ export interface JsonRecords {
   Lease: Lease;
   YieldRecord: YieldRecord;
   AcquireResult: AcquireResult;
+  PendingAcquire: PendingAcquire;
   AcquireFreeResult: AcquireFreeResult;
   YieldRequest: YieldRequest;
   YieldPage: YieldPage;
@@ -92,6 +104,7 @@ export interface JsonRecords {
   LeaseChange: LeaseChange;
   LeaseChangeResult: LeaseChangeResult;
   ProcessBindResult: ProcessBindResult;
+  GroupChangeResult: GroupChangeResult;
 }
 
 // amount is the requested admission reservation, not a physical memory quota. A
@@ -125,6 +138,10 @@ export declare class LeasesClient {
   acquireFor(subject: dependencyRights.Subject, resource: string, amount: bigint, waitMs: bigint): Promise<AcquireResult>;
   /** Ask to reserve amount bytes for admission of the bound caller, waiting up to wait_ms (0..120000) for holders to yield. The reservation is not a physical usage quota. Order: the rights decision for abstraction.resource/hold on resource (not_permitted, or unavailable when the decision point cannot answer), then the table (insufficient when capacity is known and amount exceeds it), then holders are asked in the service's order and the result is acquired or holders_refused. Nothing is killed. */
   acquire(resource: string, amount: bigint, waitMs: bigint): Promise<AcquireResult>;
+  /** Acquire under a caller-chosen request key, so ObservePending can follow the wait. Semantics and order are Acquire's. request is 16..128 characters from A-Z a-z 0-9 _ -, scoped to the bound caller; one pending request per key, and a duplicate answers invalid before the rights decision. The key grants nothing. */
+  acquireRequest(request: string, resource: string, amount: bigint, waitMs: bigint): Promise<AcquireResult>;
+  /** The bound caller's own pending AcquireRequest. Revision 0 answers at once. With a later revision, a key that has not begun reads as unchanged until the caller's own AcquireRequest under it begins. Otherwise the call answers when the request's word or revision differs from revision, or when wait_ms ends with the unchanged reading. Event-driven: the book's own word changes wake it, with no polling interval. */
+  observePending(request: string, revision: bigint, waitMs: bigint): Promise<PendingAcquire>;
   /** Reserve amount bytes for the bound caller only from what is free now, asking nobody: a request that can take nothing from another holder, such as speculative work (RES-L6). Order: the rights decision for abstraction.resource/hold on resource (not_permitted, or unavailable when the decision point cannot answer), then the table (insufficient when the pool is known and amount exceeds it), then one grant decision under the book's lock: acquired when amount fits what is free, or when the resource has no pool and nothing holds it, otherwise held. asked is always empty: no yield request is ever sent. */
   acquireFree(resource: string, amount: bigint): Promise<AcquireFreeResult>;
   /** Extend renew_by of the bound caller's own lease. */
@@ -135,10 +152,16 @@ export declare class LeasesClient {
   observe(cursor: string, waitMs: bigint): Promise<ObserveResult>;
   /** Record the bound caller's answer to one yield request. yielded is checked against the instrument before the asker is told; a refusal carries its reason into the audit. */
   answer(request: string, answer: YieldAnswer, reason: string): Promise<AnswerCallResult>;
-  /** Associate the bound caller's own lease with one directly spawned process when its process start identity, parent relation and account can be verified. A failed or unsupported verification returns unverifiable and keeps conservative reservation accounting. One process may bind to one live lease. */
+  /** Associate the bound caller's own lease with one directly spawned process when its process start identity, parent relation and account can be verified. A failed or unsupported verification returns unverifiable and keeps conservative reservation accounting. One process may bind to one live lease. The caller's own PID binds the lease to the caller's process instead: it lives as long as that process and credits no usage, and one caller may bind each lease it holds. */
   bindProcess(lease: string, pid: bigint): Promise<ProcessBindResult>;
   /** Name what the bound caller's own lease holds for a person reading the machine's memory, written as app: model. text is at most 200 bytes on one line. The label is for display and the audit and carries no authority. An empty text clears it, and a reader then shows the program's name. applied false retains the idempotent result for a lease not held by the caller. */
   label(lease: string, text: string): Promise<LeaseChangeResult>;
+  /** Record that borrower_lease, a lease held by borrower_program as rights names it, uses memory the bound caller's own lease holding holds (RES-L11). */
+  addBorrower(holding: string, borrowerLease: string, borrowerProgram: string): Promise<GroupChangeResult>;
+  /** End that record. A lease that is no group member reads applied. */
+  removeBorrower(holding: string, borrowerLease: string): Promise<GroupChangeResult>;
+  /** Ask every borrower of the caller's holding to yield its lease (RES-L3), with reason in the record. */
+  yieldBorrowers(holding: string, reason: string): Promise<GroupChangeResult>;
 }
 
 export declare const LeasesService: Readonly<{ wireName: "abstraction.resource/leases@1"; Client: typeof LeasesClient }>;
@@ -148,6 +171,20 @@ export interface ObserveResult {
   outcome: ResourceCallOutcome;
   page: YieldPage | null;
 }
+
+// The bound caller's own pending AcquireRequest. waiting carries the request's
+// current word and revision. none means no request with that key is pending for
+// the caller: it never began, it ended, or another caller made it. A request
+// that ends while observed answers none with its revision advanced. Other
+// outcomes carry an empty word and revision 0.
+export interface PendingAcquire {
+  outcome: PendingOutcome;
+  word: string;
+  revision: bigint;
+}
+
+export type PendingOutcome = (typeof PendingOutcome)[keyof typeof PendingOutcome];
+export declare const PendingOutcome: Readonly<{ Waiting: "waiting"; None: "none"; Invalid: "invalid"; Forbidden: "forbidden"; Unavailable: "unavailable" }>;
 
 export type ProcessBindOutcome = (typeof ProcessBindOutcome)[keyof typeof ProcessBindOutcome];
 export declare const ProcessBindOutcome: Readonly<{ Bound: "bound"; Unverifiable: "unverifiable"; Refused: "refused"; Invalid: "invalid"; Forbidden: "forbidden"; Unavailable: "unavailable" }>;
@@ -249,6 +286,8 @@ export declare function decodeAnswerCallResult(data: Uint8Array): AnswerCallResu
 
 export declare function decodeAnswerResult(data: Uint8Array): AnswerResult;
 
+export declare function decodeGroupChangeResult(data: Uint8Array): GroupChangeResult;
+
 export declare function decodeHolder(data: Uint8Array): Holder;
 
 export declare function decodeHoldersResult(data: Uint8Array): HoldersResult;
@@ -260,6 +299,8 @@ export declare function decodeLeaseChange(data: Uint8Array): LeaseChange;
 export declare function decodeLeaseChangeResult(data: Uint8Array): LeaseChangeResult;
 
 export declare function decodeObserveResult(data: Uint8Array): ObserveResult;
+
+export declare function decodePendingAcquire(data: Uint8Array): PendingAcquire;
 
 export declare function decodeProcessBindResult(data: Uint8Array): ProcessBindResult;
 
@@ -285,6 +326,8 @@ export declare function encodeAnswerCallResult(v: AnswerCallResult): Uint8Array;
 
 export declare function encodeAnswerResult(v: AnswerResult): Uint8Array;
 
+export declare function encodeGroupChangeResult(v: GroupChangeResult): Uint8Array;
+
 export declare function encodeHolder(v: Holder): Uint8Array;
 
 export declare function encodeHoldersResult(v: HoldersResult): Uint8Array;
@@ -296,6 +339,8 @@ export declare function encodeLeaseChange(v: LeaseChange): Uint8Array;
 export declare function encodeLeaseChangeResult(v: LeaseChangeResult): Uint8Array;
 
 export declare function encodeObserveResult(v: ObserveResult): Uint8Array;
+
+export declare function encodePendingAcquire(v: PendingAcquire): Uint8Array;
 
 export declare function encodeProcessBindResult(v: ProcessBindResult): Uint8Array;
 
@@ -323,6 +368,8 @@ export declare function newAnswerCallResult(): AnswerCallResult;
 
 export declare function newAnswerResult(): AnswerResult;
 
+export declare function newGroupChangeResult(): GroupChangeResult;
+
 export declare function newHolder(): Holder;
 
 export declare function newHoldersResult(): HoldersResult;
@@ -334,6 +381,8 @@ export declare function newLeaseChange(): LeaseChange;
 export declare function newLeaseChangeResult(): LeaseChangeResult;
 
 export declare function newObserveResult(): ObserveResult;
+
+export declare function newPendingAcquire(): PendingAcquire;
 
 export declare function newProcessBindResult(): ProcessBindResult;
 
@@ -349,7 +398,15 @@ export declare function newYieldRecord(): YieldRecord;
 
 export declare function newYieldRequest(): YieldRequest;
 
+export declare function resolveResourceLeases(machine: { resolveService(contract: string, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote"; waitMs?: number }): Promise<FrameTransport> }, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote" }): Promise<LeasesClient>;
+
+export declare function resolveResourceTable(machine: { resolveService(contract: string, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote"; waitMs?: number }): Promise<FrameTransport> }, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote" }): Promise<TableClient>;
+
 export declare const resourceErrorCodes: readonly ["internal", "invalid_request", "caller_refused", "unknown_resource", "policy_unavailable", "forbidden"];
+
+export declare const resourceLeasesContract: "abstraction.resource/leases@1";
+
+export declare const resourceTableContract: "abstraction.resource/table@1";
 
 export declare const toJson: <K extends keyof JsonRecords>(kind: K, value: JsonRecords[K]) => Uint8Array;
 

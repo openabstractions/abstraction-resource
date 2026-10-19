@@ -36,6 +36,32 @@
     },
     {
       "definition": {
+        "action": "abstraction.resource/lend",
+        "owner_contract": "abstraction.resource/leases@1",
+        "operations": [
+          "abstraction.resource/leases@1#AddBorrower",
+          "abstraction.resource/leases@1#RemoveBorrower",
+          "abstraction.resource/leases@1#YieldBorrowers"
+        ],
+        "resource_profile": "abstraction.rights/legacy-exact-string@1",
+        "resource_type": "string (legacy exact resource)",
+        "enforced_by": [
+          "abstraction.resource/leases@1"
+        ],
+        "disclosure": "Group other leases of the caller's account under the caller's own lease on this resource: they are asked to yield before it, are credited imported memory once, and can be asked to yield together.",
+        "lifecycle": "One scarce resource; the caller's own holding leases only (RES-L11). Granted by the runtime to model residency on the resources its declaration names.",
+        "first_use": "none",
+        "served": true
+      },
+      "label": "abstraction.resource/lend",
+      "supported_selectors": [],
+      "first_use_selectors": [],
+      "collection": "One scarce resource; the caller's own holding leases only (RES-L11). Granted by the runtime to model residency on the resources its declaration names.",
+      "all_effect": "",
+      "request_type": "string (legacy exact resource)"
+    },
+    {
+      "definition": {
         "action": "abstraction.resource/table.read",
         "owner_contract": "abstraction.resource/table@1",
         "operations": [

@@ -38,7 +38,7 @@ type holder struct {
 
 func newHolder(t *testing.T, book *Book, in *fake, name string, amount int64, configure ...func(*holder)) *holder {
 	t.Helper()
-	h := &holder{who: Subject{Program: `C:\holders\` + name + `.exe`, Account: "S-1-5-21-7-1001"},
+	h := &holder{who: Subject{Program: fixtureProgram(`C:\holders\` + name + `.exe`), Account: "S-1-5-21-7-1001"},
 		in: in, book: book, seen: make(chan wire.YieldRequest, 16)}
 	for _, c := range configure {
 		c(h)
@@ -528,6 +528,27 @@ func TestRefusingHolderIsRecordedAndTheAskerAllocatesNothing(t *testing.T) {
 	}
 }
 
+func TestAcquireNamesKeptMemoryByItsProgramFileTitle(t *testing.T) {
+	in := card(120 * gib)
+	book := cardBook(t, in, BookOptions{
+		Yield: func(context.Context, string) error { return errors.New("the person keeps this lease") },
+	})
+	h := newHolder(t, book, in, "renderer", 100*gib, func(h *holder) {
+		h.who.Program = `C:\holders\render_worker.ExE`
+	})
+
+	result := book.Acquire(t.Context(), asker(), boundPeer(), instrument.Card0, 60*gib, 2000)
+	if result.Outcome != wire.AcquireOutcomeHoldersRefused || len(result.Asked) != 1 {
+		t.Fatalf("acquire behind kept memory = %+v", result)
+	}
+	if got, want := result.Asked[0].Answer, AnswerRefused+": the person keeps Render_worker's memory"; got != want {
+		t.Errorf("kept memory reads %q, want %q", got, want)
+	}
+	if h.times() != 0 || !onlyHolderLease(book, h) {
+		t.Fatal("a kept lease was asked to yield or replaced")
+	}
+}
+
 // A holder that answers yielded and frees nothing inside the wait is
 // unanswered, not yielded: the instrument decides, never the holder's own
 // reply (CONTRACT.md RES-L3).
@@ -874,33 +895,25 @@ func TestLeasesAnswerOnTheTableEndpoint(t *testing.T) {
 // Every ask, yield and refusal is a record with the asker, the holder, the
 // amount and the time (leases@1's doc, CONTRACT.md RES-L2).
 func TestEveryAskIsRecorded(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "audit.jsonl")
-	audit, err := OpenAudit(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer audit.Close()
+	log := &recordedLog{}
 	in := card(120 * gib)
-	book := cardBook(t, in, BookOptions{Audit: audit})
+	book := cardBook(t, in, BookOptions{Log: log.logger()})
 	newHolder(t, book, in, "lm", 100*gib)
 	if out := book.Acquire(context.Background(), asker(), boundPeer(), instrument.Card0, 60*gib, 5000); out.Outcome != wire.AcquireOutcomeAcquired {
 		t.Fatalf("outcome %s", out.Outcome)
 	}
-	lines, err := ReadAudit(path, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
+	records := log.records(t)
 	var sawAsk, sawLease bool
-	for _, line := range lines {
+	for _, record := range records {
 		switch {
-		case strings.Contains(line, `"event":"ask"`) && strings.Contains(line, `holders\\lm.exe`) &&
-			strings.Contains(line, `"answer":"yielded"`) && strings.Contains(line, `"took_ms"`):
+		case record["oa_event"] == "resource.ask" && strings.HasSuffix(record["holder.private"], `lm.exe`) &&
+			record["answer.private"] == "yielded" && record["took_ms"] != "":
 			sawAsk = true
-		case strings.Contains(line, `"event":"acquired"`):
+		case record["oa_event"] == "resource.acquired":
 			sawLease = true
 		}
 	}
 	if !sawAsk || !sawLease {
-		t.Fatalf("the record does not carry the ask and the lease: %v", lines)
+		t.Fatalf("the records do not carry the ask and the lease: %v", records)
 	}
 }

@@ -144,7 +144,7 @@ func TestCardWithoutCapacityIsNotMachineMemory(t *testing.T) {
 	in := instrument.NewFixed()
 	in.Set(instrument.Card0, instrument.FixedResource{})
 	book := fixedBook(t, in, nil)
-	if pool := book.pool(instrument.Card0, 0); pool != 0 {
+	if pool := book.table.pool(instrument.Card0, 0, true); pool != 0 {
 		t.Fatalf("a card of unknown capacity read a pool of %d", pool)
 	}
 }
@@ -177,7 +177,7 @@ func TestEngineReportIsNotCapacity(t *testing.T) {
 	unknown := instrument.NewFixed()
 	unknown.Set(instrument.Card0, instrument.FixedResource{})
 	book = fixedBook(t, unknown, engine)
-	if pool := book.pool(instrument.Card0, 0); pool != 0 {
+	if pool := book.table.pool(instrument.Card0, 0, true); pool != 0 {
 		t.Fatalf("a card of unknown capacity with an engine claiming 96 GiB read a pool of %d", pool)
 	}
 }

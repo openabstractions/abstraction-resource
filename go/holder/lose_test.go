@@ -76,10 +76,10 @@ func TestLoseAllEndsALoadInProgress(t *testing.T) {
 	ensured := make(chan error, 1)
 	go func() {
 		ensured <- h.Ensure(context.Background(), "video", func() (Component, error) {
-			return Component{Amount: 4096, Start: func() (Owned, error) { return owned, nil }}, nil
+			return Component{Amount: 4096, Start: func(context.Context) (Owned, error) { return owned, nil }}, nil
 		})
 	}()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(eventWait(t))
 	for h.get("video").startedOwned() == nil {
 		if time.Now().After(deadline) {
 			t.Fatal("the load did not start")
@@ -96,7 +96,7 @@ func TestLoseAllEndsALoadInProgress(t *testing.T) {
 		if !errors.As(err, &failure) || failure.Stage != StageReady {
 			t.Fatalf("the load ended with %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(eventWait(t)):
 		t.Fatal("the load in progress did not end")
 	}
 	if _, released := leases.counts(); released != 1 {
@@ -124,7 +124,7 @@ func TestAResetDuringTheLeaseWaitReleasesTheUnusedGrant(t *testing.T) {
 	}
 	started := false
 	err = h.Ensure(context.Background(), "video", func() (Component, error) {
-		return Component{Amount: 4096, Start: func() (Owned, error) { started = true; return &testOwned{alive: true}, nil }}, nil
+		return Component{Amount: 4096, Start: func(context.Context) (Owned, error) { started = true; return &testOwned{alive: true}, nil }}, nil
 	})
 	if !errors.Is(err, refuse) {
 		t.Fatalf("ensure gave %v", err)

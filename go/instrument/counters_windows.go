@@ -76,6 +76,15 @@ func (gpuCounters) PoolOf(resource string) string { return sharedWithMemory(reso
 // instance it measured. A later handle lookup cannot prove that identity.
 func (gpuCounters) VerifiedProcessSamples() bool { return false }
 
+// AttributesImports is true: each process's figure includes the device
+// memory it imported from another process's export. Measured on 2026-11-24
+// on the Radeon 8060S (research/loans-2b/README.md): after a 512 MiB
+// exportable allocation was imported read-only, the exporter's and the
+// importer's \GPU Process Memory Total Committed each showed the whole
+// allocation, while the adapter's committed memory grew by it once
+// (CONTRACT.md RES-L13).
+func (gpuCounters) AttributesImports() bool { return true }
+
 // ChildUsage measures a bound child through a handle on that process
 // (adaptermemory_windows.go); the lease book credits it beside the PDH row.
 func (gpuCounters) ChildUsage(pid int, startID string) (int64, error) {

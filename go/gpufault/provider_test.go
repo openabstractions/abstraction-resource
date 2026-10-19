@@ -62,7 +62,7 @@ func TestForProviderComposesTheProvidersGuard(t *testing.T) {
 	g.Attach(h)
 	e := newEngine()
 	if err := h.Ensure(context.Background(), "engine", func() (holder.Component, error) {
-		return holder.Component{Amount: 1 << 20, Start: func() (holder.Owned, error) { return e, nil }}, nil
+		return holder.Component{Amount: 1 << 20, Start: func(context.Context) (holder.Owned, error) { return e, nil }}, nil
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -3,8 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -52,26 +50,17 @@ func gpuLeases(t *testing.T, book *Book, who Subject) string {
 // refusal, not once per save while the lease is renewed.
 func TestARefusedPlatformWakeRequestIsRecordedOnce(t *testing.T) {
 	now := time.Now()
-	path := filepath.Join(t.TempDir(), "audit.jsonl")
-	audit, err := OpenAudit(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { audit.Close() })
-	book := cardBook(t, card(120*gib), BookOptions{Audit: audit, Now: func() time.Time { return now },
+	log := &recordedLog{}
+	book := cardBook(t, card(120*gib), BookOptions{Log: log.logger(), Now: func() time.Time { return now },
 		KeepAwake: func(string) (func(), error) { return nil, errors.New("no power request") }})
 	gpu := Subject{Program: `C:\oa\modelhostd.exe`, Account: "S-1-5-21-7-1001"}
 	id := gpuLeases(t, book, gpu)
 	for range 5 {
 		book.Renew(gpu, id)
 	}
-	records, err := ReadAudit(path, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
 	refused := 0
-	for _, line := range records {
-		if strings.Contains(line, `"event":"refused"`) && strings.Contains(line, `"resource":"awake"`) {
+	for _, record := range log.records(t) {
+		if record["oa_event"] == "resource.refused" && record["resource"] == ResourceAwake {
 			refused++
 		}
 	}

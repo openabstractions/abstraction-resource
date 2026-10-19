@@ -115,6 +115,12 @@ func servedWithLeases(t *testing.T, table *Table, book *Book) *resourceclient.Cl
 
 func serve(t *testing.T, table *Table, policy Policy, book *Book, enforcer ...func(context.Context, *identity.Peer, string, string) bool) *resourceclient.Client {
 	t.Helper()
+	client, _ := serveEndpointFixture(t, table, policy, book, enforcer...)
+	return client
+}
+
+func serveEndpointFixture(t *testing.T, table *Table, policy Policy, book *Book, enforcer ...func(context.Context, *identity.Peer, string, string) bool) (*resourceclient.Client, string) {
+	t.Helper()
 	endpoint := listen.Endpoint(fmt.Sprintf("resource-table-test-%d-%d", os.Getpid(), time.Now().UnixNano()%1_000_000))
 	if err := listen.CanEver(endpoint, Bound); err != nil {
 		t.Skip("this platform cannot bind callers here: ", err)
@@ -146,7 +152,7 @@ func serve(t *testing.T, table *Table, policy Policy, book *Book, enforcer ...fu
 		host.Close()
 		<-done
 	})
-	return resourceclient.New(endpoint)
+	return resourceclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint}), endpoint
 }
 
 // self is this test binary's path as rights names a subject program.

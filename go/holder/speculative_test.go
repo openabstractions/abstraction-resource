@@ -144,7 +144,7 @@ func TestAYieldCancelsASpeculativeLoad(t *testing.T) {
 	loaded := make(chan error, 1)
 	go func() {
 		loaded <- h.EnsureSpeculative(context.Background(), "m", func() (Component, error) {
-			return Component{Amount: 4096, Start: func() (Owned, error) { return owned, nil }}, nil
+			return Component{Amount: 4096, Start: func(context.Context) (Owned, error) { return owned, nil }}, nil
 		})
 	}()
 	<-owned.readying
@@ -205,7 +205,7 @@ func TestASpeculativeLoadRealWorkWaitsOnIsNotCancelled(t *testing.T) {
 	speculative := make(chan error, 1)
 	go func() {
 		speculative <- h.EnsureSpeculative(context.Background(), "m", func() (Component, error) {
-			return Component{Amount: 4096, Start: func() (Owned, error) { return owned, nil }}, nil
+			return Component{Amount: 4096, Start: func(context.Context) (Owned, error) { return owned, nil }}, nil
 		})
 	}()
 	<-owned.readying
@@ -214,7 +214,7 @@ func TestASpeculativeLoadRealWorkWaitsOnIsNotCancelled(t *testing.T) {
 	plain := make(chan error, 1)
 	go func() { plain <- h.Ensure(context.Background(), "m", prepare(&testOwned{alive: true})) }()
 	s := h.get("m")
-	for deadline := time.Now().Add(5 * time.Second); s.waiting.Load() == 0; {
+	for deadline := time.Now().Add(eventWait(t)); s.waiting.Load() == 0; {
 		if time.Now().After(deadline) {
 			t.Fatal("the plain Ensure never waited")
 		}

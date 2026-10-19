@@ -13,17 +13,6 @@ impl FrameTransport for Frames {
     }
 }
 
-#[test]
-fn env_endpoint_reads_the_override_only_when_set() {
-    std::env::remove_var(ENV_ENDPOINT);
-    assert_eq!(env_endpoint(), None);
-    std::env::set_var(ENV_ENDPOINT, "explicit-endpoint");
-    assert_eq!(env_endpoint(), Some("explicit-endpoint".into()));
-    std::env::set_var(ENV_ENDPOINT, "");
-    assert_eq!(env_endpoint(), None);
-    std::env::remove_var(ENV_ENDPOINT);
-}
-
 /// CONTRACT.md: table.resources lists what the instrument and adapters can
 /// report; the typed reply round-trips through the hand-written wrapper the
 /// same way the Go client's wire.NewTableClient does.
@@ -31,7 +20,7 @@ fn env_endpoint_reads_the_override_only_when_set() {
 fn table_resources_decodes_the_typed_reply() {
     let reply = br#"{"version":1,"service":"abstraction.resource/table@1","method":"Resources","ok":true,"payload":{"value":{"outcome":"ok","list":{"resources":["card:0","memory","awake"],"observed":"2026-09-22T00:00:00.000000Z"}}}}"#.to_vec();
     let client = TableClient::new(Frames { reply });
-    let result = client.resources().unwrap();
+    let result = client.resources().unwrap().list.unwrap();
     assert_eq!(result.resources, vec!["card:0", "memory", "awake"]);
     assert_eq!(result.observed, "2026-09-22T00:00:00.000000Z");
 }
@@ -42,7 +31,7 @@ fn table_resources_decodes_the_typed_reply() {
 fn table_holders_decodes_a_verified_holder() {
     let reply = br#"{"version":1,"service":"abstraction.resource/table@1","method":"Holders","ok":true,"payload":{"value":{"outcome":"ok","state":{"resource":"memory","capacity":8589934592,"held":1073741824,"holders":[{"program":"/usr/bin/llama-server","account":"1000","amount":1073741824,"evidence":"verified"}],"observed":"2026-09-22T00:00:00.000000Z","instrument":"linux-fdinfo"}}}}"#.to_vec();
     let client = TableClient::new(Frames { reply });
-    let result = client.holders("memory", true).unwrap();
+    let result = client.holders("memory", true).unwrap().state.unwrap();
     assert_eq!(result.resource, "memory");
     assert_eq!(result.instrument, "linux-fdinfo");
     assert_eq!(result.holders.len(), 1);
@@ -81,18 +70,19 @@ fn leases_release_decodes_an_applied_change() {
     let reply = br#"{"version":1,"service":"abstraction.resource/leases@1","method":"Release","ok":true,"payload":{"value":{"outcome":"ok","change":{"applied":true}}}}"#.to_vec();
     let client = LeasesClient::new(Frames { reply });
     let result = client.release("lease-1").unwrap();
+    assert_eq!(result.outcome, ResourceCallOutcome::Ok);
+    let result = result.change.unwrap();
     assert!(result.applied);
     assert!(result.lease.is_none());
 }
 
 #[test]
-fn typed_refusal_and_missing_ready_payload_remain_errors() {
+fn typed_refusal_is_the_outcome_and_missing_ready_payload_an_error() {
     let refused = br#"{"version":1,"service":"abstraction.resource/table@1","method":"Holders","ok":true,"payload":{"value":{"outcome":"unavailable"}}}"#.to_vec();
     let client = TableClient::new(Frames { reply: refused });
-    match client.holders("memory", true) {
-        Err(CallError::Service(ServiceError { code, .. })) => assert_eq!(code, "policy_unavailable"),
-        other => panic!("want typed unavailability, got {other:?}"),
-    }
+    let result = client.holders("memory", true).unwrap();
+    assert_eq!(result.outcome, ResourceCallOutcome::Unavailable);
+    assert!(result.state.is_none());
     let malformed = br#"{"version":1,"service":"abstraction.resource/table@1","method":"Resources","ok":true,"payload":{"value":{"outcome":"ok"}}}"#.to_vec();
     let client = TableClient::new(Frames { reply: malformed });
     match client.resources() {

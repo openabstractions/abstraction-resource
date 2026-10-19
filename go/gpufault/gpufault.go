@@ -258,7 +258,11 @@ type Guard struct {
 	open               *Fault
 	faults             []Fault
 	quarantine         map[string]*QuarantineEntry
-	stateSeen          stamp
+	// stateData is the last persisted value this Guard read or saved. If a
+	// save failed and disk still holds those bytes, keep newer in-memory strikes.
+	stateData    []byte
+	stateDamaged bool
+	stateRefusal error
 	// damaged is where a damaged quarantine file was moved when the Guard
 	// was made, or "".
 	damaged string
@@ -301,19 +305,29 @@ func New(opts Options) (*Guard, error) {
 		opts.Resubscribe = defaultResubscribe
 	}
 	g := &Guard{opts: opts, resetCh: make(chan struct{}), quarantine: map[string]*QuarantineEntry{}}
-	entries, seen, moved, damage, err := openState(opts.State, opts.Now())
+	entries, data, moved, damage, err := openState(opts.State, opts.Now())
 	if err != nil {
-		return nil, err
+		if damage == nil {
+			return nil, err
+		}
+		g.stateRefusal = err
+		if moved == "" {
+			// Keep the original damage available for inspection when CAS
+			// could not archive it. Continue without writes to that record.
+			g.opts.State = ""
+			g.report(errors.Join(damage, err))
+			return g, nil
+		}
 	}
 	if moved != "" {
 		g.damaged = moved
-		g.report(fmt.Errorf("gpufault: %v; it was moved to %s and the quarantine starts empty", damage, moved))
+		g.report(errors.Join(fmt.Errorf("gpufault: %v; it was moved to %s and the quarantine starts empty", damage, moved), err))
 	}
 	for i := range entries {
 		e := entries[i]
 		g.quarantine[e.Key] = &e
 	}
-	g.stateSeen = seen
+	g.stateData = data
 	return g, nil
 }
 
@@ -679,7 +693,7 @@ func (g *Guard) Failed(fp Fingerprint) QuarantineEntry {
 	}
 	err := g.saveLocked()
 	g.mu.Unlock()
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrDamagedQuarantine) {
 		g.report(fmt.Errorf("gpufault: keeping the quarantine: %w", err))
 	}
 	return done

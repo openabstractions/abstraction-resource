@@ -55,7 +55,7 @@ func TestEngineChildCreditFollowsObservedImageIdentity(t *testing.T) {
 	}
 	book := &Book{inspect: func(pid int) (instrument.ProcessInfo, error) { return processes[pid], nil }}
 	lease := &record{ProcessPID: 1, ProcessStart: "launcher", Account: "owner"}
-	got := book.engineProcesses(lease, []instrument.Sample{{PID: 2}, {PID: 3}})
+	got := book.engineProcesses(creditFact(lease), []instrument.Sample{{PID: 2}, {PID: 3}})
 	if len(got) != 2 || got[0].PID != 1 || got[1].PID != 2 || !got[1].confirmed {
 		t.Fatalf("which child consumed the engine lease: %+v", got)
 	}
@@ -123,7 +123,7 @@ func TestEngineChildCreditRequiresHeldVirtualenvMarker(t *testing.T) {
 			}
 			book := &Book{inspect: func(pid int) (instrument.ProcessInfo, error) { return processes[pid], nil }}
 			lease := &record{ProcessPID: 1, ProcessStart: "launcher", Account: "owner"}
-			got := book.engineProcesses(lease, []instrument.Sample{{PID: 2}})
+			got := book.engineProcesses(creditFact(lease), []instrument.Sample{{PID: 2}})
 			if (len(got) == 2) != row.wantCredit || openedMarker != row.wantMarker || openedRemote {
 				t.Fatalf("credit=%+v, marker opened=%v, remote opened=%v", got, openedMarker, openedRemote)
 			}

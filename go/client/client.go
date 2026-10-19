@@ -1,56 +1,24 @@
 // Package client reads abstraction.resource/table@1 through the framed
-// service. It measures nothing itself.
+// service. It measures nothing itself. Callers bind it through the facade's
+// typed resolvers or hand it an explicit transport.
 package client
 
 import (
 	"context"
-	"fmt"
-	"github.com/openabstractions/abstraction-facade/go-core/bootstrap"
-	"os"
+	"errors"
 	"time"
 
 	"github.com/openabstractions/abstraction-identity/listen"
 	wire "github.com/openabstractions/abstraction-resource/go/abstraction/resource"
 )
 
-// EnvEndpoint names the endpoint for a caller that resolves nothing.
-const EnvEndpoint = "ABSTRACTION_RESOURCE_ENDPOINT"
-
 type Client struct {
 	transport listen.FrameClient
 	initErr   error
 }
 
-// DefaultEndpoint returns empty when the account namespace cannot be resolved.
-func DefaultEndpoint() string { endpoint, _ := checkedDefaultEndpoint(); return endpoint }
-func checkedDefaultEndpoint() (string, error) {
-	if endpoint := os.Getenv(EnvEndpoint); endpoint != "" {
-		return endpoint, nil
-	}
-	return bootstrap.InstalledEndpoint("resource-table-v1")
-}
-func emptyEndpointError() error {
-	_, err := checkedDefaultEndpoint()
-	if err != nil {
-		return err
-	}
-	return fmt.Errorf("resource: empty endpoint")
-}
-
-func Discover() *Client {
-	endpoint, err := checkedDefaultEndpoint()
-	c := New(endpoint)
-	c.initErr = err
-	return c
-}
-
-func New(endpoint string) *Client {
-	c := NewWithTransport(listen.FrameClient{Endpoint: endpoint})
-	if endpoint == "" {
-		c.initErr = emptyEndpointError()
-	}
-	return c
-}
+// emptyEndpointError is the refusal of a client bound to no endpoint.
+func emptyEndpointError() error { return errors.New("resource: empty endpoint") }
 
 // NewWithTransport retains the caller's endpoint, server trust and waiting limits.
 func NewWithTransport(transport listen.FrameClient) *Client {
