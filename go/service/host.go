@@ -292,27 +292,33 @@ func (h *Host) Serve(ctx context.Context) error {
 				defer call.Close()
 			}
 			if err == nil {
+				// Every rights check of this call runs until the caller's
+				// timeout_ms or its hang-up.
+				callCtx, callDone := wire.CallContext(listen.DispatchContext(requestCtx, call), call.Frame)
+				defer callDone()
 				waiting := leaseCall{places: places}
 				defer waiting.done()
-				services := []wire.ServedService{&wire.TableDispatcher{Handler: &receiver{table: h.table, call: call, policy: policy, ctx: requestCtx, waiting: &waiting}}}
+				services := []wire.ServedService{&wire.TableDispatcher{Handler: &receiver{table: h.table, call: call, policy: policy, ctx: callCtx, waiting: &waiting}}}
 				var leases *wire.LeasesDispatcher
 				if book != nil {
-					leases = &wire.LeasesDispatcher{Handler: &leaseReceiver{book: book, call: call, ctx: requestCtx, owner: owner, enforcer: enforcer, waiting: &waiting}}
+					leases = &wire.LeasesDispatcher{Handler: &leaseReceiver{book: book, call: call, ctx: callCtx, owner: owner, enforcer: enforcer, waiting: &waiting}}
 					// A parked Observe (IPC-A5) waits on the caller's kept
 					// session with no end of its own (WATCH-W5).
-					leases.ParkedObserve = func(_ context.Context, timeoutMs *int64) (wire.Leases, error) {
-						if _, err := call.AdmitParkedWait(h.ctx, timeoutMs, 0); err != nil {
+					// It waits under the call's dispatch context, which carries
+					// the call, so the observation gate sees its charge.
+					leases.ParkedObserve = func(ctx context.Context, timeoutMs *int64) (wire.Leases, error) {
+						if _, err := call.AdmitParkedWait(ctx, timeoutMs, 0); err != nil {
 							return nil, err
 						}
-						return &leaseReceiver{book: book, call: call, ctx: h.ctx, owner: owner, enforcer: enforcer, waiting: &waiting, parked: true}, nil
+						return &leaseReceiver{book: book, call: call, ctx: ctx, owner: owner, enforcer: enforcer, waiting: &waiting, parked: true}, nil
 					}
 					services = append(services, leases)
 				}
 				var response []byte
 				if _, _, parked, perr := wire.ParkedServiceMethod(call.Frame); perr == nil && parked && leases != nil {
-					response, err = leases.ExchangeFrameContext(requestCtx, call.Frame)
+					response, err = leases.ExchangeFrameContext(listen.DispatchContext(requestCtx, call), call.Frame)
 				} else {
-					response, err = wire.ServeEndpoint(call.Frame, "openabstractions", "", services...)
+					response, err = wire.ServeEndpointContext(listen.CallContext(call), call.Frame, "openabstractions", "", services...)
 				}
 				if err == nil {
 					err = call.Reply(response)
